@@ -22,13 +22,19 @@ public class AvanceController {
     private final AcademicoService academicoService;
 
     @GetMapping
-    public ResponseEntity<List<Avance>> listar(@RequestParam(required = false) Long hitoId) {
-        return ResponseEntity.ok(academicoService.listarAvances(hitoId));
+    public ResponseEntity<List<Avance>> listar(
+            @RequestParam(required = false) Long hitoId,
+            HttpServletRequest httpRequest) {
+        JwtUtil.JwtClaims solicitante = (JwtUtil.JwtClaims) httpRequest.getAttribute(JwtAuthFilter.ATTR_CLAIMS);
+        return ResponseEntity.ok(academicoService.listarAvances(hitoId, solicitante));
     }
 
     @GetMapping("/{id}")
-    public ResponseEntity<Avance> obtener(@PathVariable Long id) {
-        return ResponseEntity.ok(academicoService.obtenerAvance(id));
+    public ResponseEntity<Avance> obtener(
+            @PathVariable Long id,
+            HttpServletRequest httpRequest) {
+        JwtUtil.JwtClaims solicitante = (JwtUtil.JwtClaims) httpRequest.getAttribute(JwtAuthFilter.ATTR_CLAIMS);
+        return ResponseEntity.ok(academicoService.obtenerAvance(id, solicitante));
     }
 
     @PostMapping

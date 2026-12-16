@@ -114,16 +114,28 @@ public class AcademicoService {
     // ==================== AVANCES ====================
 
     @Transactional(readOnly = true)
-    public List<Avance> listarAvances(Long hitoId) {
+    public List<Avance> listarAvances(Long hitoId, JwtUtil.JwtClaims solicitante) {
+        boolean esEstudiante = "ESTUDIANTE".equals(solicitante.rol());
+        if (esEstudiante) {
+            return (hitoId == null)
+                    ? avanceRepository.findByAutorEmailIgnoreCaseOrderByIdDesc(solicitante.email())
+                    : avanceRepository.findByHitoIdAndAutorEmailIgnoreCaseOrderByIdDesc(hitoId, solicitante.email());
+        }
         return (hitoId == null)
                 ? avanceRepository.findAllByOrderByIdDesc()
                 : avanceRepository.findByHitoIdOrderByIdDesc(hitoId);
     }
 
     @Transactional(readOnly = true)
-    public Avance obtenerAvance(Long id) {
-        return avanceRepository.findById(id)
+    public Avance obtenerAvance(Long id, JwtUtil.JwtClaims solicitante) {
+        Avance avance = avanceRepository.findById(id)
                 .orElseThrow(() -> new RecursoNoEncontradoException("Avance con ID " + id + " no encontrado."));
+        if ("ESTUDIANTE".equals(solicitante.rol())
+                && (avance.getAutorEmail() == null
+                || !avance.getAutorEmail().equalsIgnoreCase(solicitante.email()))) {
+            throw new AccesoDenegadoException("Solo puedes consultar tus propios avances.");
+        }
+        return avance;
     }
 
     @Transactional
@@ -150,7 +162,8 @@ public class AcademicoService {
 
     @Transactional
     public Avance actualizarAvance(Long id, AvanceRequest request, JwtUtil.JwtClaims autor) {
-        Avance avance = obtenerAvance(id);
+        Avance avance = avanceRepository.findById(id)
+                .orElseThrow(() -> new RecursoNoEncontradoException("Avance con ID " + id + " no encontrado."));
         verificarPropietarioOAdmin(avance, autor);
 
         if (!hitoRepository.existsById(request.hitoId())) {
@@ -173,7 +186,8 @@ public class AcademicoService {
 
     @Transactional
     public void eliminarAvance(Long id, JwtUtil.JwtClaims autor) {
-        Avance avance = obtenerAvance(id);
+        Avance avance = avanceRepository.findById(id)
+                .orElseThrow(() -> new RecursoNoEncontradoException("Avance con ID " + id + " no encontrado."));
         verificarPropietarioOAdmin(avance, autor);
         avanceRepository.deleteById(id);
     }

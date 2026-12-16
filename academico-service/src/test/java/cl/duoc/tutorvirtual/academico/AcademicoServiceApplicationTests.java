@@ -242,7 +242,26 @@ class AcademicoServiceApplicationTests {
         String avanceId = avanceRes.getResponse().getContentAsString()
                 .replaceAll(".*\"id\"\\s*:\\s*(\\d+).*", "$1");
 
-        // 4. Otro estudiante NO puede modificar ni eliminar el avance ajeno -> 403
+        // 4. Otro estudiante NO puede leer, modificar ni eliminar el avance ajeno -> 403; listado solo muestra los propios
+        mockMvc.perform(get("/api/avances/" + avanceId)
+                        .header("Authorization", "Bearer " + tokenOtroEstudiante))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/avances").param("hitoId", hitoId)
+                        .header("Authorization", "Bearer " + tokenOtroEstudiante))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(0)));
+
+        // Profesor Guía SÍ puede listar y consultar avances para supervisión
+        mockMvc.perform(get("/api/avances").param("hitoId", hitoId)
+                        .header("Authorization", "Bearer " + tokenProfesor))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)));
+
+        mockMvc.perform(get("/api/avances/" + avanceId)
+                        .header("Authorization", "Bearer " + tokenProfesor))
+                .andExpect(status().isOk());
+
         mockMvc.perform(put("/api/avances/" + avanceId)
                         .header("Authorization", "Bearer " + tokenOtroEstudiante)
                         .contentType(MediaType.APPLICATION_JSON)
