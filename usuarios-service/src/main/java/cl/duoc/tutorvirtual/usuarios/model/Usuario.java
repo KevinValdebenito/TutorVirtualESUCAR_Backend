@@ -3,6 +3,8 @@ package cl.duoc.tutorvirtual.usuarios.model;
 import jakarta.persistence.*;
 import lombok.*;
 
+import java.time.LocalDateTime;
+
 @Entity
 @Table(name = "usuarios")
 @Getter
@@ -51,6 +53,13 @@ public class Usuario {
     @Builder.Default
     private boolean activo = true;
 
-    @Column(name = "codigo_recuperacion", length = 16)
-    private String codigoRecuperacion;
+    @Column(name = "codigo_recuperacion_hash", length = 200)
+    private String codigoRecuperacionHash;
+
+    @Column(name = "codigo_recuperacion_expira_en")
+    private LocalDateTime codigoRecuperacionExpiraEn;
+
+    @Column(name = "intentos_recuperacion", nullable = false)
+    @Builder.Default
+    private int intentosRecuperacion = 0;
 }
