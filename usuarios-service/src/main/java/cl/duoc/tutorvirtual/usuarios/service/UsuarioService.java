@@ -7,11 +7,14 @@ import cl.duoc.tutorvirtual.usuarios.exception.ReglaNegocioException;
 import cl.duoc.tutorvirtual.usuarios.model.RolUsuario;
 import cl.duoc.tutorvirtual.usuarios.model.Usuario;
 import cl.duoc.tutorvirtual.usuarios.repository.UsuarioRepository;
+import cl.duoc.tutorvirtual.usuarios.security.JwtUtil;
 import cl.duoc.tutorvirtual.usuarios.util.PasswordUtil;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.List;
 
@@ -20,6 +23,13 @@ import java.util.List;
 public class UsuarioService {
 
     private final UsuarioRepository usuarioRepository;
+    private final JwtUtil jwtUtil;
+
+    @Value("${app.recovery.demo-mode:true}")
+    private boolean recoveryDemoMode;
+
+    @Value("${app.recovery.expiration-minutes:15}")
+    private long recoveryExpirationMinutes;
 
     @Transactional(readOnly = true)
     public AuthResponse iniciarSesion(LoginRequest request) {
@@ -35,15 +45,33 @@ public class UsuarioService {
         }
 
         UsuarioResponse response = UsuarioResponse.from(usuario);
+        String token = jwtUtil.generarToken(usuario);
         return new AuthResponse(
                 "Sesión iniciada correctamente como " + usuario.getRol().getNombreVisible(),
+                token,
                 response,
                 response.permisos()
         );
     }
 
+    /**
+     * Registro público: siempre asigna rol ESTUDIANTE para evitar escalamiento de privilegios.
+     */
     @Transactional
-    public UsuarioResponse registrar(RegisterRequest request) {
+    public UsuarioResponse registrarPublico(RegisterRequest request) {
+        return crearUsuarioConRol(request, RolUsuario.ESTUDIANTE);
+    }
+
+    /**
+     * Creación administrativa: permite al rol ADMINISTRADOR asignar cualquiera de los 4 roles.
+     */
+    @Transactional
+    public UsuarioResponse crearPorAdministrador(RegisterRequest request) {
+        RolUsuario rol = request.rol() != null ? request.rol() : RolUsuario.ESTUDIANTE;
+        return crearUsuarioConRol(request, rol);
+    }
+
+    private UsuarioResponse crearUsuarioConRol(RegisterRequest request, RolUsuario rol) {
         String emailLimpio = request.email().trim().toLowerCase();
         String rutLimpio = request.rut().trim();
 
@@ -53,8 +81,6 @@ public class UsuarioService {
         if (usuarioRepository.existsByRutIgnoreCase(rutLimpio)) {
             throw new ReglaNegocioException("Ya existe un usuario registrado con el RUT " + rutLimpio);
         }
-
-        RolUsuario rol = request.rol() != null ? request.rol() : RolUsuario.ESTUDIANTE;
 
         Usuario nuevo = Usuario.builder()
                 .nombre(request.nombre().trim())
@@ -83,13 +109,16 @@ public class UsuarioService {
         }
 
         String codigo = PasswordUtil.generarCodigoRecuperacion();
+        LocalDateTime expiraEn = LocalDateTime.now().plusMinutes(recoveryExpirationMinutes);
         usuario.setCodigoRecuperacion(codigo);
+        usuario.setCodigoRecuperacionExpiraEn(expiraEn);
         usuarioRepository.save(usuario);
 
         return new RecoverResponse(
-                "Código de verificación generado correctamente. Úsalo para restablecer tu contraseña.",
+                "Código de verificación generado (válido por " + recoveryExpirationMinutes + " minutos).",
                 usuario.getEmail(),
-                codigo
+                recoveryDemoMode ? codigo : null,
+                expiraEn
         );
     }
 
@@ -100,11 +129,20 @@ public class UsuarioService {
 
         if (usuario.getCodigoRecuperacion() == null
                 || !usuario.getCodigoRecuperacion().equals(request.codigoRecuperacion().trim())) {
-            throw new ReglaNegocioException("El código de recuperación es inválido o ya expiró.");
+            throw new ReglaNegocioException("El código de recuperación es inválido.");
+        }
+
+        if (usuario.getCodigoRecuperacionExpiraEn() == null
+                || LocalDateTime.now().isAfter(usuario.getCodigoRecuperacionExpiraEn())) {
+            usuario.setCodigoRecuperacion(null);
+            usuario.setCodigoRecuperacionExpiraEn(null);
+            usuarioRepository.save(usuario);
+            throw new ReglaNegocioException("El código de recuperación ha expirado. Solicita uno nuevo.");
         }
 
         usuario.setPasswordHash(PasswordUtil.hash(request.nuevaPassword()));
         usuario.setCodigoRecuperacion(null);
+        usuario.setCodigoRecuperacionExpiraEn(null);
         return UsuarioResponse.from(usuarioRepository.save(usuario));
     }
 
@@ -124,7 +162,7 @@ public class UsuarioService {
     }
 
     @Transactional
-    public UsuarioResponse actualizar(Long id, UpdateUsuarioRequest request) {
+    public UsuarioResponse actualizar(Long id, UpdateUsuarioRequest request, boolean esAdministrador) {
         Usuario usuario = usuarioRepository.findById(id)
                 .orElseThrow(() -> new RecursoNoEncontradoException("Usuario con ID " + id + " no encontrado."));
 
@@ -164,11 +202,13 @@ public class UsuarioService {
         if (request.direccion() != null && !request.direccion().isBlank()) {
             usuario.setDireccion(request.direccion().trim());
         }
-        if (request.rol() != null) {
-            usuario.setRol(request.rol());
-        }
-        if (request.activo() != null) {
-            usuario.setActivo(request.activo());
+        if (esAdministrador) {
+            if (request.rol() != null) {
+                usuario.setRol(request.rol());
+            }
+            if (request.activo() != null) {
+                usuario.setActivo(request.activo());
+            }
         }
         if (request.nuevaPassword() != null && !request.nuevaPassword().isBlank()) {
             usuario.setPasswordHash(PasswordUtil.hash(request.nuevaPassword()));

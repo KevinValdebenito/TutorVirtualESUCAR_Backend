@@ -3,6 +3,8 @@ package cl.duoc.tutorvirtual.usuarios.model;
 import jakarta.persistence.*;
 import lombok.*;
 
+import java.time.LocalDateTime;
+
 @Entity
 @Table(name = "usuarios")
 @Getter
@@ -53,4 +55,7 @@ public class Usuario {
 
     @Column(name = "codigo_recuperacion", length = 16)
     private String codigoRecuperacion;
+
+    @Column(name = "codigo_recuperacion_expira_en")
+    private LocalDateTime codigoRecuperacionExpiraEn;
 }

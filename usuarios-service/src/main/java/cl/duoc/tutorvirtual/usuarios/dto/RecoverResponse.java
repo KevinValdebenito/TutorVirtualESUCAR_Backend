@@ -1,7 +1,10 @@
 package cl.duoc.tutorvirtual.usuarios.dto;
 
+import java.time.LocalDateTime;
+
 public record RecoverResponse(
         String mensaje,
         String email,
-        String codigoTemporal
+        String codigoTemporal,
+        LocalDateTime expiraEn
 ) {}

@@ -24,7 +24,7 @@ public class AuthController {
 
     @PostMapping("/register")
     public ResponseEntity<UsuarioResponse> register(@Valid @RequestBody RegisterRequest request) {
-        return ResponseEntity.status(HttpStatus.CREATED).body(usuarioService.registrar(request));
+        return ResponseEntity.status(HttpStatus.CREATED).body(usuarioService.registrarPublico(request));
     }
 
     @PostMapping("/recover")
