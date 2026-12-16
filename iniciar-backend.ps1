@@ -89,8 +89,33 @@ Start-MicroserviceWindow -Nombre "usuarios-service (8081)" -Directorio $usuarios
 Write-Host "Iniciando academico-service en http://localhost:8082 ..." -ForegroundColor Cyan
 Start-MicroserviceWindow -Nombre "academico-service (8082)" -Directorio $academicoDir -JdkPath $jdk -Secret $jwtSecret
 
+# Configura adb reverse automaticamente si hay un emulador o dispositivo USB conectado
+# (permite usar 127.0.0.1 sin problemas en Android 17 API 37 ni bloqueos de firewall/red local)
+$adbCandidates = @(
+    (Join-Path $env:LOCALAPPDATA "Android\Sdk\platform-tools\adb.exe"),
+    "adb"
+)
+$adbExe = $adbCandidates | Where-Object {
+    if ($_ -eq "adb") { $null -ne (Get-Command adb -ErrorAction SilentlyContinue) } else { Test-Path $_ }
+} | Select-Object -First 1
+
+if ($adbExe) {
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $devices = (& $adbExe devices 2>$null) | Where-Object { $_ -match "\tdevice$" }
+        if ($devices) {
+            & $adbExe reverse tcp:8081 tcp:8081 2>$null | Out-Null
+            & $adbExe reverse tcp:8082 tcp:8082 2>$null | Out-Null
+            Write-Host "Túnel ADB configurado automáticamente (127.0.0.1:8081 y 127.0.0.1:8082)." -ForegroundColor Green
+        }
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+}
+
 Write-Host ""
 Write-Host "Microservicios iniciándose en ventanas separadas:" -ForegroundColor Yellow
 Write-Host "  - usuarios-service : http://localhost:8081/api/health  (H2 solo local: http://localhost:8081/h2-console)"
 Write-Host "  - academico-service: http://localhost:8082/api/health  (H2 solo local: http://localhost:8082/h2-console)"
-Write-Host "  - Emulador Android : http://10.0.2.2:8081/ y http://10.0.2.2:8082/"
+Write-Host "  - Emulador Android : http://10.0.2.2:8081/ (o http://127.0.0.1:8081/ con túnel ADB activo)"
