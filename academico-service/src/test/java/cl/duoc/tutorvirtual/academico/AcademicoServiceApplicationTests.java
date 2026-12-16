@@ -362,20 +362,34 @@ class AcademicoServiceApplicationTests {
     }
 
     @Test
-    void migradorAsignaAutorUsuarioIdAAvancesLegados() {
+    void avanceLegadoSinPropietarioQuedaOcultoParaEstudiantesYVisibleParaSupervision() throws Exception {
         Avance legado = avanceRepository.save(Avance.builder()
                 .hitoId(1L)
                 .autorUsuarioId(null)
-                .titulo("Avance legado H2")
-                .descripcion("Creado antes de agregar autor_usuario_id")
+                .titulo("Avance legado externo")
+                .descripcion("Creado por otro correo antes de agregar autor_usuario_id")
                 .fecha("10/04/2026")
                 .horasDedicadas(2)
-                .autorEmail("rodrigo.morales@esucar.cl")
+                .autorEmail("cabo.externo@esucar.cl")
                 .build());
 
-        int migrados = avanceLegacyMigrator.migrarAvancesSinPropietario();
-        assertEquals(1, migrados);
-        assertEquals(1L, avanceRepository.findById(legado.getId()).orElseThrow().getAutorUsuarioId());
+        assertEquals(1, avanceLegacyMigrator.auditarAvancesPendientes());
+
+        // Ningún estudiante puede leer por ID ni ver en listado un avance pendiente de asignación
+        mockMvc.perform(get("/api/avances/" + legado.getId())
+                        .header("Authorization", "Bearer " + tokenEstudiante))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/avances")
+                        .header("Authorization", "Bearer " + tokenEstudiante))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].id", not(hasItem(legado.getId().intValue()))));
+
+        // Profesor Guía sí puede verlo para supervisión
+        mockMvc.perform(get("/api/avances/" + legado.getId())
+                        .header("Authorization", "Bearer " + tokenProfesor))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.autorUsuarioId").value(nullValue()));
 
         avanceRepository.deleteById(legado.getId());
     }

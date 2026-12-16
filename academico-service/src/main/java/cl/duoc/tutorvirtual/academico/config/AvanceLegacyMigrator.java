@@ -3,51 +3,43 @@ package cl.duoc.tutorvirtual.academico.config;
 import cl.duoc.tutorvirtual.academico.model.Avance;
 import cl.duoc.tutorvirtual.academico.repository.AvanceRepository;
 import lombok.RequiredArgsConstructor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
-import java.util.Map;
 
 /**
- * Migración segura para bases H2 creadas en versiones previas donde `autor_usuario_id` no existía.
- * Completa `autor_usuario_id` a partir del correo previo para las cuentas institucionales conocidas.
+ * Audita bases H2 previas donde la columna `autor_usuario_id` no existía.
+ * Política segura: no adivina ni asigna IDs fijos (lo que podría asociar mal un propietario);
+ * los registros legados quedan con `autor_usuario_id = null` (pendientes de asignación),
+ * quedan ocultos para el rol ESTUDIANTE y permanecen visibles solo para supervisión/administración.
  */
 @Component
 @Order(1)
 @RequiredArgsConstructor
 public class AvanceLegacyMigrator implements CommandLineRunner {
 
-    private static final Map<String, Long> IDS_INICIALES_POR_CORREO = Map.of(
-            "rodrigo.morales@esucar.cl", 1L,
-            "nelson.melo@esucar.cl", 2L,
-            "claudia.fuentes@esucar.cl", 3L,
-            "admin@esucar.cl", 4L
-    );
+    private static final Logger log = LoggerFactory.getLogger(AvanceLegacyMigrator.class);
 
     private final AvanceRepository avanceRepository;
 
     @Override
     public void run(String... args) {
-        migrarAvancesSinPropietario();
+        auditarAvancesPendientes();
     }
 
-    public int migrarAvancesSinPropietario() {
-        List<Avance> legados = avanceRepository.findByAutorUsuarioIdIsNull();
-        if (legados.isEmpty()) {
-            return 0;
+    public int auditarAvancesPendientes() {
+        List<Avance> pendientes = avanceRepository.findByAutorUsuarioIdIsNull();
+        if (!pendientes.isEmpty()) {
+            log.warn(
+                    "Se detectaron {} avance(s) legado(s) sin autor_usuario_id (pendientes de asignación). "
+                            + "Quedan ocultos para estudiantes y disponibles solo para supervisión/administración.",
+                    pendientes.size()
+            );
         }
-        int migrados = 0;
-        for (Avance avance : legados) {
-            String correo = avance.getAutorEmail() == null ? "" : avance.getAutorEmail().trim().toLowerCase();
-            Long idAsignado = IDS_INICIALES_POR_CORREO.get(correo);
-            if (idAsignado != null) {
-                avance.setAutorUsuarioId(idAsignado);
-                avanceRepository.save(avance);
-                migrados++;
-            }
-        }
-        return migrados;
+        return pendientes.size();
     }
 }
