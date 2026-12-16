@@ -28,18 +28,104 @@ class AcademicoServiceApplicationTests {
     }
 
     @Test
-    void datosInicialesEsucarCargadosCorrectamente() throws Exception {
+    void healthYDatosInicialesEsucarCargadosCorrectamente() throws Exception {
+        mockMvc.perform(get("/api/health"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.service").value("academico-service"))
+                .andExpect(jsonPath("$.status").value("UP"));
+
         mockMvc.perform(get("/api/hitos"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", hasSize(greaterThanOrEqualTo(5))));
+
+        mockMvc.perform(get("/api/hitos").param("estado", "EN_DESARROLLO"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(greaterThanOrEqualTo(1))));
+
+        mockMvc.perform(get("/api/avances"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(greaterThanOrEqualTo(2))));
 
         mockMvc.perform(get("/api/faqs"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", hasSize(greaterThanOrEqualTo(10))));
 
+        mockMvc.perform(get("/api/faqs").param("categoria", "Norma APA").param("q", "Turnitin"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)));
+
         mockMvc.perform(get("/api/faqs/categorias"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", hasItem("Norma APA")));
+    }
+
+    @Test
+    void validacionesYErroresNotFoundEnHitosAvancesYFaqs() throws Exception {
+        // Hito con datos inválidos (porcentaje > 100 y campos vacíos)
+        mockMvc.perform(post("/api/hitos")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "titulo": "",
+                                  "descripcion": "",
+                                  "fechaLimite": "",
+                                  "porcentajeAvance": 150
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detalles.titulo").exists())
+                .andExpect(jsonPath("$.detalles.porcentajeAvance").exists());
+
+        // Avance sin autorEmail válido
+        mockMvc.perform(post("/api/avances")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "hitoId": 1,
+                                  "titulo": "Avance sin correo",
+                                  "descripcion": "Debe fallar validación",
+                                  "horasDedicadas": 0,
+                                  "autorEmail": "no-es-correo"
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detalles.autorEmail").exists())
+                .andExpect(jsonPath("$.detalles.horasDedicadas").exists());
+
+        // Avance hacia un hito inexistente (404)
+        mockMvc.perform(post("/api/avances")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "hitoId": 99999,
+                                  "titulo": "Avance huérfano",
+                                  "descripcion": "Hito no existe",
+                                  "horasDedicadas": 2,
+                                  "autorEmail": "rodrigo.morales@esucar.cl"
+                                }
+                                """))
+                .andExpect(status().isNotFound());
+
+        // FAQ con campos vacíos (400) y consultas 404
+        mockMvc.perform(post("/api/faqs")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"categoria":"","pregunta":"","respuesta":""}
+                                """))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(get("/api/hitos/99999")).andExpect(status().isNotFound());
+        mockMvc.perform(delete("/api/hitos/99999")).andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/avances/99999")).andExpect(status().isNotFound());
+        mockMvc.perform(delete("/api/avances/99999")).andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/faqs/99999")).andExpect(status().isNotFound());
+        mockMvc.perform(delete("/api/faqs/99999")).andExpect(status().isNotFound());
+
+        // JSON mal formado
+        mockMvc.perform(post("/api/hitos")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{invalido"))
+                .andExpect(status().isBadRequest());
     }
 
     @Test
@@ -70,10 +156,14 @@ class AcademicoServiceApplicationTests {
                                 {
                                   "titulo": "Hito Prueba: Validación Aprobada",
                                   "descripcion": "Instrumento validado por 3 jueces",
+                                  "formatoRequerido": "PDF APA 7",
                                   "fechaLimite": "18/09/2026",
                                   "estado": "APROBADO",
                                   "porcentajeAvance": 100,
-                                  "comentariosDocente": "Excelente instrumento."
+                                  "ponderacion": "25%",
+                                  "asignatura": "Trabajo de Título II",
+                                  "comentariosDocente": "Excelente instrumento.",
+                                  "criteriosEvaluacion": "Validación de expertos completada"
                                 }
                                 """))
                 .andExpect(status().isOk())
@@ -99,7 +189,27 @@ class AcademicoServiceApplicationTests {
         String avanceId = avanceRes.getResponse().getContentAsString()
                 .replaceAll(".*\"id\"\\s*:\\s*(\\d+).*", "$1");
 
-        // 4. Eliminar avance y luego hito (DELETE)
+        // 4. Consultar avances filtrados y actualizar avance (GET + PUT)
+        mockMvc.perform(get("/api/avances").param("hitoId", hitoId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)));
+
+        mockMvc.perform(put("/api/avances/" + avanceId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "hitoId": %s,
+                                  "titulo": "Prueba piloto completada",
+                                  "descripcion": "Encuesta validada y tabulada.",
+                                  "fecha": "16/09/2026",
+                                  "horasDedicadas": 5,
+                                  "autorEmail": "rodrigo.morales@esucar.cl"
+                                }
+                                """.formatted(hitoId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.horasDedicadas").value(5));
+
+        // 5. Eliminar avance y luego hito (DELETE)
         mockMvc.perform(delete("/api/avances/" + avanceId))
                 .andExpect(status().isNoContent());
 
@@ -123,6 +233,10 @@ class AcademicoServiceApplicationTests {
 
         String faqId = created.getResponse().getContentAsString()
                 .replaceAll(".*\"id\"\\s*:\\s*(\\d+).*", "$1");
+
+        mockMvc.perform(get("/api/faqs/" + faqId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.categoria").value("Defensa y Entregas"));
 
         mockMvc.perform(put("/api/faqs/" + faqId)
                         .contentType(MediaType.APPLICATION_JSON)
