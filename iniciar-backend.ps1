@@ -19,7 +19,14 @@ function Find-ModernJdk {
     foreach ($dir in $candidates) {
         $javaExe = Join-Path $dir "bin\java.exe"
         if (Test-Path $javaExe) {
-            $verOutput = & $javaExe -version 2>&1 | Out-String
+            # java -version escribe en stderr; en PowerShell 5.1 con ErrorActionPreference=Stop lanzaria NativeCommandError
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+                $verOutput = (& $javaExe -version 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+            } finally {
+                $ErrorActionPreference = $prevEap
+            }
             if ($verOutput -match '"(\d+)\.') {
                 $major = [int]$matches[1]
                 if ($major -ge 17) {
@@ -39,6 +46,30 @@ function New-RandomJwtSecret {
     return [Convert]::ToBase64String($bytes)
 }
 
+function Start-MicroserviceWindow {
+    param(
+        [Parameter(Mandatory = $true)][string]$Nombre,
+        [Parameter(Mandatory = $true)][string]$Directorio,
+        [Parameter(Mandatory = $true)][string]$JdkPath,
+        [Parameter(Mandatory = $true)][string]$Secret
+    )
+    $escapedJdk = $JdkPath.Replace("'", "''")
+    $escapedDir = $Directorio.Replace("'", "''")
+    $escapedSecret = $Secret.Replace("'", "''")
+    $escapedTitle = $Nombre.Replace("'", "''")
+
+    $script = @"
+`$Host.UI.RawUI.WindowTitle = '$escapedTitle'
+`$env:JAVA_HOME = '$escapedJdk'
+`$env:PATH = "`$env:JAVA_HOME\bin;`$env:PATH"
+`$env:JWT_SECRET = '$escapedSecret'
+Set-Location -LiteralPath '$escapedDir'
+.\mvnw.cmd spring-boot:run
+"@
+    $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($script))
+    Start-Process powershell -ArgumentList @("-NoExit", "-ExecutionPolicy", "Bypass", "-EncodedCommand", $encoded)
+}
+
 $jdk = Find-ModernJdk
 Write-Host "Usando JDK: $jdk" -ForegroundColor Green
 
@@ -53,18 +84,10 @@ $usuariosDir = Join-Path $root "usuarios-service"
 $academicoDir = Join-Path $root "academico-service"
 
 Write-Host "Iniciando usuarios-service en http://localhost:8081 ..." -ForegroundColor Cyan
-Start-Process powershell -ArgumentList @(
-    "-NoExit",
-    "-Command",
-    "`$env:JAVA_HOME='$jdk'; `$env:PATH=`"`$env:JAVA_HOME\bin;`$env:PATH`"; `$env:JWT_SECRET='$jwtSecret'; Set-Location '$usuariosDir'; .\mvnw.cmd spring-boot:run"
-)
+Start-MicroserviceWindow -Nombre "usuarios-service (8081)" -Directorio $usuariosDir -JdkPath $jdk -Secret $jwtSecret
 
 Write-Host "Iniciando academico-service en http://localhost:8082 ..." -ForegroundColor Cyan
-Start-Process powershell -ArgumentList @(
-    "-NoExit",
-    "-Command",
-    "`$env:JAVA_HOME='$jdk'; `$env:PATH=`"`$env:JAVA_HOME\bin;`$env:PATH`"; `$env:JWT_SECRET='$jwtSecret'; Set-Location '$academicoDir'; .\mvnw.cmd spring-boot:run"
-)
+Start-MicroserviceWindow -Nombre "academico-service (8082)" -Directorio $academicoDir -JdkPath $jdk -Secret $jwtSecret
 
 Write-Host ""
 Write-Host "Microservicios iniciándose en ventanas separadas:" -ForegroundColor Yellow
