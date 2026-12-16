@@ -62,7 +62,4 @@ public class Usuario {
     @Column(name = "intentos_recuperacion", nullable = false)
     @Builder.Default
     private int intentosRecuperacion = 0;
-
-    @Column(name = "ultima_solicitud_recuperacion")
-    private LocalDateTime ultimaSolicitudRecuperacion;
 }

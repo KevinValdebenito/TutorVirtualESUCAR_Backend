@@ -9,6 +9,7 @@ import cl.duoc.tutorvirtual.usuarios.model.RolUsuario;
 import cl.duoc.tutorvirtual.usuarios.model.Usuario;
 import cl.duoc.tutorvirtual.usuarios.repository.UsuarioRepository;
 import cl.duoc.tutorvirtual.usuarios.security.JwtUtil;
+import cl.duoc.tutorvirtual.usuarios.security.RecoveryRateLimiter;
 import cl.duoc.tutorvirtual.usuarios.util.PasswordUtil;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
@@ -28,10 +29,11 @@ public class UsuarioService {
             "Si los datos ingresados coinciden con una cuenta institucional activa, "
                     + "se generó un código de verificación temporal.";
     private static final String AVISO_DEMO =
-            "Solo para evaluación académica (app.recovery.demo-mode=true): en producción el código se envía por correo y nunca en la respuesta HTTP.";
+            "Solo para evaluación académica (app.recovery.demo-mode=true): el envío real por SMTP está pendiente para entorno productivo.";
 
     private final UsuarioRepository usuarioRepository;
     private final JwtUtil jwtUtil;
+    private final RecoveryRateLimiter recoveryRateLimiter;
 
     @Value("${app.recovery.demo-mode:true}")
     private boolean recoveryDemoMode;
@@ -114,40 +116,31 @@ public class UsuarioService {
     }
 
     /**
-     * Solicita código de recuperación sin revelar si el correo existe (anti-enumeración),
-     * aplicando límite de frecuencia (cooldown) y guardando únicamente el hash PBKDF2 del código.
+     * Solicita código de recuperación aplicando límite por (IP + correo normalizado) antes de consultar BD,
+     * de modo que cuentas existentes e inexistentes reciben idéntico trato y una IP externa no bloquea al titular.
      */
     @Transactional
-    public RecoverResponse solicitarRecuperacion(RecoverPasswordRequest request) {
-        Optional<Usuario> opt = usuarioRepository.findByEmailIgnoreCase(request.email().trim());
+    public RecoverResponse solicitarRecuperacion(RecoverPasswordRequest request, String clientIp) {
+        String emailNormalizado = request.email().trim().toLowerCase();
+        recoveryRateLimiter.verificarYRegistrar(clientIp, emailNormalizado, recoveryCooldownSeconds);
+
+        Optional<Usuario> opt = usuarioRepository.findByEmailIgnoreCase(emailNormalizado);
         if (opt.isEmpty()) {
             return new RecoverResponse(MENSAJE_RECUPERACION_NEUTRO, null, null, null);
         }
 
         Usuario usuario = opt.get();
-        LocalDateTime ahora = LocalDateTime.now();
-
-        if (usuario.getUltimaSolicitudRecuperacion() != null
-                && recoveryCooldownSeconds > 0
-                && ahora.isBefore(usuario.getUltimaSolicitudRecuperacion().plusSeconds(recoveryCooldownSeconds))) {
-            throw new LimiteSolicitudesException(
-                    "Debes esperar " + recoveryCooldownSeconds + " segundos antes de solicitar un nuevo código.");
-        }
-
         if (!usuario.isActivo()
                 || !normalizarRut(usuario.getRut()).equalsIgnoreCase(normalizarRut(request.rut()))) {
-            usuario.setUltimaSolicitudRecuperacion(ahora);
-            usuarioRepository.save(usuario);
             return new RecoverResponse(MENSAJE_RECUPERACION_NEUTRO, null, null, null);
         }
 
         String codigoPlano = PasswordUtil.generarCodigoRecuperacion();
-        LocalDateTime expiraEn = ahora.plusMinutes(recoveryExpirationMinutes);
+        LocalDateTime expiraEn = LocalDateTime.now().plusMinutes(recoveryExpirationMinutes);
 
         usuario.setCodigoRecuperacionHash(PasswordUtil.hash(codigoPlano));
         usuario.setCodigoRecuperacionExpiraEn(expiraEn);
         usuario.setIntentosRecuperacion(0);
-        usuario.setUltimaSolicitudRecuperacion(ahora);
         usuarioRepository.save(usuario);
 
         return new RecoverResponse(

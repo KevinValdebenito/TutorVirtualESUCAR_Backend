@@ -2,6 +2,7 @@ package cl.duoc.tutorvirtual.usuarios.controller;
 
 import cl.duoc.tutorvirtual.usuarios.dto.*;
 import cl.duoc.tutorvirtual.usuarios.service.UsuarioService;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -28,8 +29,10 @@ public class AuthController {
     }
 
     @PostMapping("/recover")
-    public ResponseEntity<RecoverResponse> recover(@Valid @RequestBody RecoverPasswordRequest request) {
-        return ResponseEntity.ok(usuarioService.solicitarRecuperacion(request));
+    public ResponseEntity<RecoverResponse> recover(
+            @Valid @RequestBody RecoverPasswordRequest request,
+            HttpServletRequest httpRequest) {
+        return ResponseEntity.ok(usuarioService.solicitarRecuperacion(request, httpRequest.getRemoteAddr()));
     }
 
     @PostMapping("/reset-password")

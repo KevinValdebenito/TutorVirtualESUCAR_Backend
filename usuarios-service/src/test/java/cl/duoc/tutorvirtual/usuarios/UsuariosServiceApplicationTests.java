@@ -4,6 +4,7 @@ import cl.duoc.tutorvirtual.usuarios.model.Usuario;
 import cl.duoc.tutorvirtual.usuarios.repository.UsuarioRepository;
 import cl.duoc.tutorvirtual.usuarios.security.JwtAuthFilter;
 import cl.duoc.tutorvirtual.usuarios.security.JwtUtil;
+import cl.duoc.tutorvirtual.usuarios.security.RecoveryRateLimiter;
 import cl.duoc.tutorvirtual.usuarios.util.PasswordUtil;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -35,12 +36,16 @@ class UsuariosServiceApplicationTests {
     private JwtUtil jwtUtil;
 
     @Autowired
+    private RecoveryRateLimiter recoveryRateLimiter;
+
+    @Autowired
     private UsuarioRepository usuarioRepository;
 
     private MockMvc mockMvc;
 
     @BeforeEach
     void setUp() {
+        recoveryRateLimiter.limpiar();
         mockMvc = MockMvcBuilders.webAppContextSetup(context)
                 .addFilters(jwtAuthFilter)
                 .build();
@@ -98,7 +103,6 @@ class UsuariosServiceApplicationTests {
                         .content("{\"nombre\":\"Hack\"}"))
                 .andExpect(status().isForbidden());
 
-        // Estudiante edita su perfil pero no puede escalarse a ADMINISTRADOR
         mockMvc.perform(put("/api/usuarios/1")
                         .header("Authorization", "Bearer " + tokenEstudiante)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -165,13 +169,20 @@ class UsuariosServiceApplicationTests {
     }
 
     @Test
-    void recuperacionAntiEnumeracionHashCooldownEIntentos() throws Exception {
-        // Correo inexistente NO revela existencia (responde 200 neutro sin código)
+    void recuperacionAntiEnumeracionIpRateLimitHashEIntentos() throws Exception {
+        // Correo inexistente recibe 200 neutro Y TAMBIÉN 429 al repetir desde la misma IP (cero enumeración)
         mockMvc.perform(post("/api/auth/recover")
+                        .with(req -> { req.setRemoteAddr("10.0.0.5"); return req; })
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"inexistente@esucar.cl\",\"rut\":\"11.222.333-4\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.codigoTemporal").value(nullValue()));
+
+        mockMvc.perform(post("/api/auth/recover")
+                        .with(req -> { req.setRemoteAddr("10.0.0.5"); return req; })
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"inexistente@esucar.cl\",\"rut\":\"11.222.333-4\"}"))
+                .andExpect(status().isTooManyRequests());
 
         String tokenAdmin = obtenerToken("admin@esucar.cl", "Admin2026!");
         MvcResult creado = mockMvc.perform(post("/api/usuarios")
@@ -193,8 +204,17 @@ class UsuariosServiceApplicationTests {
         String idStr = creado.getResponse().getContentAsString()
                 .replaceAll(".*\"id\"\\s*:\\s*(\\d+).*", "$1");
 
-        // 1. Solicitud válida devuelve código demo con aviso explícito y almacena HASH en BD
+        // Un atacante desde otra IP con RUT incorrecto NO bloquea al titular legítimo
+        mockMvc.perform(post("/api/auth/recover")
+                        .with(req -> { req.setRemoteAddr("10.0.0.99"); return req; })
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"ana.torres@esucar.cl\",\"rut\":\"99.999.999-9\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.codigoTemporal").value(nullValue()));
+
+        // Titular legítimo desde su IP obtiene código y el hash se guarda en BD
         MvcResult rec1 = mockMvc.perform(post("/api/auth/recover")
+                        .with(req -> { req.setRemoteAddr("10.0.0.10"); return req; })
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"ana.torres@esucar.cl\",\"rut\":\"19.876.543-2\"}"))
                 .andExpect(status().isOk())
@@ -209,20 +229,20 @@ class UsuariosServiceApplicationTests {
         assertTrue(u.getCodigoRecuperacionHash().startsWith("pbkdf2$120000$"));
         assertNotEquals(codigo1, u.getCodigoRecuperacionHash());
 
-        // 2. Segunda solicitud inmediata bloqueada por cooldown (429 Too Many Requests)
+        // Segunda solicitud desde la misma IP bloqueada con 429
         mockMvc.perform(post("/api/auth/recover")
+                        .with(req -> { req.setRemoteAddr("10.0.0.10"); return req; })
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"ana.torres@esucar.cl\",\"rut\":\"19.876.543-2\"}"))
                 .andExpect(status().isTooManyRequests());
 
-        // 3. Superar máximo de intentos (3 en perfil de prueba) invalida el código
+        // Superar máximo de intentos (3 en perfil de prueba) invalida el código
         for (int i = 0; i < 3; i++) {
             mockMvc.perform(post("/api/auth/reset-password")
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"email\":\"ana.torres@esucar.cl\",\"codigoRecuperacion\":\"000000\",\"nuevaPassword\":\"NuevaClave2026!\"}"))
                     .andExpect(status().isBadRequest());
         }
-        // Incluso con el código original, ya fue invalidado
         mockMvc.perform(post("/api/auth/reset-password")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -230,12 +250,10 @@ class UsuariosServiceApplicationTests {
                                 """.formatted(codigo1)))
                 .andExpect(status().isBadRequest());
 
-        // 4. Simular paso del cooldown y probar expiración
-        u = usuarioRepository.findByEmailIgnoreCase("ana.torres@esucar.cl").orElseThrow();
-        u.setUltimaSolicitudRecuperacion(LocalDateTime.now().minusMinutes(5));
-        usuarioRepository.save(u);
-
+        // Simular paso del cooldown y probar expiración
+        recoveryRateLimiter.limpiar();
         MvcResult rec2 = mockMvc.perform(post("/api/auth/recover")
+                        .with(req -> { req.setRemoteAddr("10.0.0.10"); return req; })
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"ana.torres@esucar.cl\",\"rut\":\"19.876.543-2\"}"))
                 .andExpect(status().isOk())
@@ -245,7 +263,6 @@ class UsuariosServiceApplicationTests {
 
         u = usuarioRepository.findByEmailIgnoreCase("ana.torres@esucar.cl").orElseThrow();
         u.setCodigoRecuperacionExpiraEn(LocalDateTime.now().minusMinutes(1));
-        u.setUltimaSolicitudRecuperacion(LocalDateTime.now().minusMinutes(5));
         usuarioRepository.save(u);
 
         mockMvc.perform(post("/api/auth/reset-password")
@@ -256,8 +273,10 @@ class UsuariosServiceApplicationTests {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.mensaje", containsString("expirado")));
 
-        // 5. Recuperación vigente exitosa + login con nueva clave
+        // Recuperación vigente exitosa + login con nueva clave
+        recoveryRateLimiter.limpiar();
         MvcResult rec3 = mockMvc.perform(post("/api/auth/recover")
+                        .with(req -> { req.setRemoteAddr("10.0.0.10"); return req; })
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"ana.torres@esucar.cl\",\"rut\":\"19.876.543-2\"}"))
                 .andExpect(status().isOk())
@@ -274,7 +293,6 @@ class UsuariosServiceApplicationTests {
 
         obtenerToken("ana.torres@esucar.cl", "NuevaClave2026!");
 
-        // Admin elimina usuario
         mockMvc.perform(delete("/api/usuarios/" + idStr)
                         .header("Authorization", "Bearer " + tokenAdmin))
                 .andExpect(status().isNoContent());
@@ -285,7 +303,7 @@ class UsuariosServiceApplicationTests {
     }
 
     @Test
-    void passwordUtilPbkdf2YJwtUtilNimbusValidanCorrectamente() {
+    void passwordUtilPbkdf2YJwtUtilExigeClaveSegura() {
         String hash = PasswordUtil.hash("Secreto2026!");
         assertTrue(hash.startsWith("pbkdf2$120000$"));
         assertTrue(PasswordUtil.matches("Secreto2026!", hash));
@@ -294,5 +312,7 @@ class UsuariosServiceApplicationTests {
         assertFalse(PasswordUtil.matches("Secreto2026!", "formato-invalido"));
         assertNull(jwtUtil.validarToken(null));
         assertNull(jwtUtil.validarToken("solo.dos"));
+        assertThrows(IllegalStateException.class,
+                () -> new JwtUtil("clave-corta", "iss", "aud", 60));
     }
 }
