@@ -89,9 +89,13 @@ class AcademicoServiceApplicationTests {
                         .content("{\"hitoId\":1,\"titulo\":\"T\",\"descripcion\":\"D\",\"horasDedicadas\":2}"))
                 .andExpect(status().isForbidden());
 
-        // Validación directa de token nulo/expirado
+        // Validación directa de token nulo, expirado, emisor inválido y audiencia inválida
         assertNull(jwtUtil.validarToken(null));
         assertNull(jwtUtil.validarToken(jwtUtil.generarTokenParaPruebas(1L, "a@esucar.cl", "ESTUDIANTE", -10)));
+        assertNull(jwtUtil.validarToken(
+                jwtUtil.generarTokenPersonalizado(1L, "a@esucar.cl", "ESTUDIANTE", "otro-emisor", "tutorvirtual-esucar-api", 3600)));
+        assertNull(jwtUtil.validarToken(
+                jwtUtil.generarTokenPersonalizado(1L, "a@esucar.cl", "ESTUDIANTE", "tutorvirtual-esucar-usuarios", "otra-audiencia", 3600)));
     }
 
     @Test

@@ -1,116 +1,106 @@
 package cl.duoc.tutorvirtual.academico.security;
 
+import com.nimbusds.jose.JOSEException;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.MACSigner;
+import com.nimbusds.jose.crypto.MACVerifier;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
-import java.security.GeneralSecurityException;
-import java.security.MessageDigest;
+import java.text.ParseException;
 import java.time.Instant;
-import java.util.Base64;
+import java.util.Date;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
- * Verificador de tokens JWT (HS256) emitidos por usuarios-service.
+ * Verificador de tokens JWT (HS256) basado en Nimbus JOSE+JWT,
+ * validando firma, expiración, emisor (iss) y audiencia (aud).
  */
 @Component
 public class JwtUtil {
 
-    private static final String HEADER_B64 = base64Url("{\"alg\":\"HS256\",\"typ\":\"JWT\"}");
-    private static final Pattern STRING_CLAIM = Pattern.compile("\"([a-zA-Z]+)\"\\s*:\\s*\"([^\"]*)\"");
-    private static final Pattern NUMBER_CLAIM = Pattern.compile("\"([a-zA-Z]+)\"\\s*:\\s*(\\d+)");
     private static final Set<String> ROLES_VALIDOS = Set.of(
             "ESTUDIANTE", "PROFESOR_GUIA", "COORDINADOR", "ADMINISTRADOR"
     );
 
     private final byte[] secretBytes;
+    private final String expectedIssuer;
+    private final String expectedAudience;
 
-    public JwtUtil(@Value("${app.jwt.secret}") String secret) {
+    public JwtUtil(
+            @Value("${app.jwt.secret}") String secret,
+            @Value("${app.jwt.issuer:tutorvirtual-esucar-usuarios}") String expectedIssuer,
+            @Value("${app.jwt.audience:tutorvirtual-esucar-api}") String expectedAudience) {
         this.secretBytes = secret.getBytes(StandardCharsets.UTF_8);
+        this.expectedIssuer = expectedIssuer;
+        this.expectedAudience = expectedAudience;
     }
 
-    public String generarTokenParaPruebas(Long userId, String email, String rol, long expirationSeconds) {
-        long now = Instant.now().getEpochSecond();
-        long exp = now + expirationSeconds;
-        String payloadJson = "{\"sub\":\"" + email + "\",\"uid\":" + userId
-                + ",\"rol\":\"" + rol + "\",\"iat\":" + now + ",\"exp\":" + exp + "}";
-        String signingInput = HEADER_B64 + "." + base64Url(payloadJson);
-        return signingInput + "." + firmar(signingInput);
+    public String generarTokenParaPruebas(
+            Long userId, String email, String rol, long expirationSeconds) {
+        return generarTokenPersonalizado(userId, email, rol, expectedIssuer, expectedAudience, expirationSeconds);
+    }
+
+    public String generarTokenPersonalizado(
+            Long userId, String email, String rol, String issuer, String audience, long expirationSeconds) {
+        Instant now = Instant.now();
+        JWTClaimsSet claims = new JWTClaimsSet.Builder()
+                .subject(email)
+                .issuer(issuer)
+                .audience(audience)
+                .issueTime(Date.from(now))
+                .expirationTime(Date.from(now.plusSeconds(expirationSeconds)))
+                .claim("uid", userId)
+                .claim("rol", rol)
+                .build();
+        try {
+            SignedJWT signedJWT = new SignedJWT(new JWSHeader(JWSAlgorithm.HS256), claims);
+            signedJWT.sign(new MACSigner(secretBytes));
+            return signedJWT.serialize();
+        } catch (JOSEException e) {
+            throw new IllegalStateException("No se pudo firmar token de prueba", e);
+        }
     }
 
     public JwtClaims validarToken(String token) {
         if (token == null || token.isBlank()) {
             return null;
         }
-        String[] partes = token.split("\\.");
-        if (partes.length != 3) {
-            return null;
-        }
-        String signingInput = partes[0] + "." + partes[1];
-        String firmaEsperada = firmar(signingInput);
-        if (!MessageDigest.isEqual(
-                firmaEsperada.getBytes(StandardCharsets.UTF_8),
-                partes[2].getBytes(StandardCharsets.UTF_8))) {
-            return null;
-        }
-
         try {
-            String payload = new String(Base64.getUrlDecoder().decode(partes[1]), StandardCharsets.UTF_8);
-            String sub = extraerString(payload, "sub");
-            String rol = extraerString(payload, "rol");
-            Long uid = extraerLong(payload, "uid");
-            Long exp = extraerLong(payload, "exp");
-
-            if (sub == null || rol == null || !ROLES_VALIDOS.contains(rol) || uid == null || exp == null) {
+            SignedJWT signedJWT = SignedJWT.parse(token);
+            if (!JWSAlgorithm.HS256.equals(signedJWT.getHeader().getAlgorithm())) {
                 return null;
             }
-            if (Instant.now().getEpochSecond() > exp) {
+            if (!signedJWT.verify(new MACVerifier(secretBytes))) {
+                return null;
+            }
+
+            JWTClaimsSet claims = signedJWT.getJWTClaimsSet();
+            Date exp = claims.getExpirationTime();
+            if (exp == null || exp.toInstant().isBefore(Instant.now())) {
+                return null;
+            }
+            if (!expectedIssuer.equals(claims.getIssuer())) {
+                return null;
+            }
+            if (claims.getAudience() == null || !claims.getAudience().contains(expectedAudience)) {
+                return null;
+            }
+
+            String sub = claims.getSubject();
+            Long uid = claims.getLongClaim("uid");
+            String rol = claims.getStringClaim("rol");
+            if (sub == null || uid == null || rol == null || !ROLES_VALIDOS.contains(rol)) {
                 return null;
             }
             return new JwtClaims(uid, sub, rol);
-        } catch (IllegalArgumentException e) {
+        } catch (ParseException | JOSEException | IllegalArgumentException e) {
             return null;
         }
-    }
-
-    private String firmar(String input) {
-        try {
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(secretBytes, "HmacSHA256"));
-            byte[] raw = mac.doFinal(input.getBytes(StandardCharsets.UTF_8));
-            return Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
-        } catch (GeneralSecurityException e) {
-            throw new IllegalStateException("No se pudo verificar la firma JWT", e);
-        }
-    }
-
-    private static String base64Url(String text) {
-        return Base64.getUrlEncoder().withoutPadding()
-                .encodeToString(text.getBytes(StandardCharsets.UTF_8));
-    }
-
-    private static String extraerString(String json, String clave) {
-        Matcher m = STRING_CLAIM.matcher(json);
-        while (m.find()) {
-            if (clave.equals(m.group(1))) {
-                return m.group(2);
-            }
-        }
-        return null;
-    }
-
-    private static Long extraerLong(String json, String clave) {
-        Matcher m = NUMBER_CLAIM.matcher(json);
-        while (m.find()) {
-            if (clave.equals(m.group(1))) {
-                return Long.parseLong(m.group(2));
-            }
-        }
-        return null;
     }
 
     public record JwtClaims(Long userId, String email, String rol) {}
