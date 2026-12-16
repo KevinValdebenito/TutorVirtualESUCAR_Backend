@@ -133,7 +133,7 @@ public class AcademicoService {
                 .fecha(fecha)
                 .horasDedicadas(request.horasDedicadas() != null ? request.horasDedicadas() : 1)
                 .rutaAdjunto(request.rutaAdjunto())
-                .autorEmail(request.autorEmail())
+                .autorEmail(request.autorEmail().trim().toLowerCase())
                 .build();
         return avanceRepository.save(avance);
     }
@@ -156,9 +156,7 @@ public class AcademicoService {
         if (request.rutaAdjunto() != null) {
             avance.setRutaAdjunto(request.rutaAdjunto());
         }
-        if (request.autorEmail() != null) {
-            avance.setAutorEmail(request.autorEmail());
-        }
+        avance.setAutorEmail(request.autorEmail().trim().toLowerCase());
         return avanceRepository.save(avance);
     }
 
