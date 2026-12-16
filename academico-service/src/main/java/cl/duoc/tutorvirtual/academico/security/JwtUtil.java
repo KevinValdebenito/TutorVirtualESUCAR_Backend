@@ -35,6 +35,10 @@ public class JwtUtil {
             @Value("${app.jwt.secret}") String secret,
             @Value("${app.jwt.issuer:tutorvirtual-esucar-usuarios}") String expectedIssuer,
             @Value("${app.jwt.audience:tutorvirtual-esucar-api}") String expectedAudience) {
+        if (secret == null || secret.getBytes(StandardCharsets.UTF_8).length < 32) {
+            throw new IllegalStateException(
+                    "JWT_SECRET es obligatorio y debe tener al menos 32 bytes para verificar HS256.");
+        }
         this.secretBytes = secret.getBytes(StandardCharsets.UTF_8);
         this.expectedIssuer = expectedIssuer;
         this.expectedAudience = expectedAudience;
