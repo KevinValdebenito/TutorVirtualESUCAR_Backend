@@ -3,7 +3,9 @@ package cl.duoc.tutorvirtual.academico.service;
 import cl.duoc.tutorvirtual.academico.dto.AvanceRequest;
 import cl.duoc.tutorvirtual.academico.dto.FaqRequest;
 import cl.duoc.tutorvirtual.academico.dto.HitoRequest;
+import cl.duoc.tutorvirtual.academico.exception.AccesoDenegadoException;
 import cl.duoc.tutorvirtual.academico.exception.RecursoNoEncontradoException;
+import cl.duoc.tutorvirtual.academico.exception.ReglaNegocioException;
 import cl.duoc.tutorvirtual.academico.model.Avance;
 import cl.duoc.tutorvirtual.academico.model.EstadoHito;
 import cl.duoc.tutorvirtual.academico.model.Hito;
@@ -11,19 +13,23 @@ import cl.duoc.tutorvirtual.academico.model.PreguntaFrecuente;
 import cl.duoc.tutorvirtual.academico.repository.AvanceRepository;
 import cl.duoc.tutorvirtual.academico.repository.HitoRepository;
 import cl.duoc.tutorvirtual.academico.repository.PreguntaFrecuenteRepository;
+import cl.duoc.tutorvirtual.academico.security.JwtUtil;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
 import java.util.List;
 
 @Service
 @RequiredArgsConstructor
 public class AcademicoService {
 
-    private static final DateTimeFormatter FORMATO_FECHA = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+    private static final DateTimeFormatter FORMATO_FECHA_ESTRICTO =
+            DateTimeFormatter.ofPattern("dd/MM/uuuu").withResolverStyle(ResolverStyle.STRICT);
 
     private final HitoRepository hitoRepository;
     private final AvanceRepository avanceRepository;
@@ -46,12 +52,14 @@ public class AcademicoService {
 
     @Transactional
     public Hito crearHito(HitoRequest request) {
+        String fechaValidada = validarFechaEstricta(request.fechaLimite(), "fechaLimite");
+
         Hito hito = Hito.builder()
                 .titulo(request.titulo().trim())
                 .descripcion(request.descripcion().trim())
                 .formatoRequerido(valorODefecto(request.formatoRequerido(),
                         "Documento Word / PDF según norma institucional ESUCAR y APA 7"))
-                .fechaLimite(request.fechaLimite().trim())
+                .fechaLimite(fechaValidada)
                 .estado(request.estado() != null ? request.estado() : EstadoHito.POR_INICIAR)
                 .porcentajeAvance(request.porcentajeAvance() != null ? request.porcentajeAvance() : 0)
                 .ponderacion(valorODefecto(request.ponderacion(), "20%"))
@@ -65,12 +73,14 @@ public class AcademicoService {
     @Transactional
     public Hito actualizarHito(Long id, HitoRequest request) {
         Hito hito = obtenerHito(id);
+        String fechaValidada = validarFechaEstricta(request.fechaLimite(), "fechaLimite");
+
         hito.setTitulo(request.titulo().trim());
         hito.setDescripcion(request.descripcion().trim());
         if (request.formatoRequerido() != null && !request.formatoRequerido().isBlank()) {
             hito.setFormatoRequerido(request.formatoRequerido().trim());
         }
-        hito.setFechaLimite(request.fechaLimite().trim());
+        hito.setFechaLimite(fechaValidada);
         if (request.estado() != null) {
             hito.setEstado(request.estado());
         }
@@ -117,14 +127,14 @@ public class AcademicoService {
     }
 
     @Transactional
-    public Avance crearAvance(AvanceRequest request) {
+    public Avance crearAvance(AvanceRequest request, JwtUtil.JwtClaims autor) {
         if (!hitoRepository.existsById(request.hitoId())) {
             throw new RecursoNoEncontradoException("No existe un hito con ID " + request.hitoId() + ".");
         }
 
         String fecha = (request.fecha() == null || request.fecha().isBlank())
-                ? LocalDate.now().format(FORMATO_FECHA)
-                : request.fecha().trim();
+                ? LocalDate.now().format(FORMATO_FECHA_ESTRICTO)
+                : validarFechaEstricta(request.fecha(), "fecha");
 
         Avance avance = Avance.builder()
                 .hitoId(request.hitoId())
@@ -133,14 +143,16 @@ public class AcademicoService {
                 .fecha(fecha)
                 .horasDedicadas(request.horasDedicadas() != null ? request.horasDedicadas() : 1)
                 .rutaAdjunto(request.rutaAdjunto())
-                .autorEmail(request.autorEmail().trim().toLowerCase())
+                .autorEmail(autor.email().trim().toLowerCase())
                 .build();
         return avanceRepository.save(avance);
     }
 
     @Transactional
-    public Avance actualizarAvance(Long id, AvanceRequest request) {
+    public Avance actualizarAvance(Long id, AvanceRequest request, JwtUtil.JwtClaims autor) {
         Avance avance = obtenerAvance(id);
+        verificarPropietarioOAdmin(avance, autor);
+
         if (!hitoRepository.existsById(request.hitoId())) {
             throw new RecursoNoEncontradoException("No existe un hito con ID " + request.hitoId() + ".");
         }
@@ -148,7 +160,7 @@ public class AcademicoService {
         avance.setTitulo(request.titulo().trim());
         avance.setDescripcion(request.descripcion().trim());
         if (request.fecha() != null && !request.fecha().isBlank()) {
-            avance.setFecha(request.fecha().trim());
+            avance.setFecha(validarFechaEstricta(request.fecha(), "fecha"));
         }
         if (request.horasDedicadas() != null) {
             avance.setHorasDedicadas(request.horasDedicadas());
@@ -156,16 +168,23 @@ public class AcademicoService {
         if (request.rutaAdjunto() != null) {
             avance.setRutaAdjunto(request.rutaAdjunto());
         }
-        avance.setAutorEmail(request.autorEmail().trim().toLowerCase());
         return avanceRepository.save(avance);
     }
 
     @Transactional
-    public void eliminarAvance(Long id) {
-        if (!avanceRepository.existsById(id)) {
-            throw new RecursoNoEncontradoException("Avance con ID " + id + " no encontrado.");
-        }
+    public void eliminarAvance(Long id, JwtUtil.JwtClaims autor) {
+        Avance avance = obtenerAvance(id);
+        verificarPropietarioOAdmin(avance, autor);
         avanceRepository.deleteById(id);
+    }
+
+    private void verificarPropietarioOAdmin(Avance avance, JwtUtil.JwtClaims autor) {
+        boolean esAdmin = "ADMINISTRADOR".equals(autor.rol());
+        boolean esPropietario = avance.getAutorEmail() != null
+                && avance.getAutorEmail().equalsIgnoreCase(autor.email());
+        if (!esAdmin && !esPropietario) {
+            throw new AccesoDenegadoException("Solo puedes modificar o eliminar tus propios avances.");
+        }
     }
 
     // ==================== FAQS ====================
@@ -222,6 +241,20 @@ public class AcademicoService {
             throw new RecursoNoEncontradoException("Pregunta frecuente con ID " + id + " no encontrada.");
         }
         faqRepository.deleteById(id);
+    }
+
+    private String validarFechaEstricta(String valor, String campo) {
+        if (valor == null || valor.isBlank()) {
+            throw new ReglaNegocioException("El campo " + campo + " debe tener formato dd/MM/yyyy.");
+        }
+        String limpia = valor.trim();
+        try {
+            LocalDate fecha = LocalDate.parse(limpia, FORMATO_FECHA_ESTRICTO);
+            return fecha.format(FORMATO_FECHA_ESTRICTO);
+        } catch (DateTimeParseException e) {
+            throw new ReglaNegocioException(
+                    "Fecha inválida en " + campo + " ('" + limpia + "'). Usa una fecha real en formato dd/MM/yyyy.");
+        }
     }
 
     private String valorODefecto(String valor, String defecto) {
