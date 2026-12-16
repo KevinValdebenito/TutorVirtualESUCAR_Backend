@@ -2,6 +2,7 @@ package cl.duoc.tutorvirtual.usuarios.service;
 
 import cl.duoc.tutorvirtual.usuarios.dto.*;
 import cl.duoc.tutorvirtual.usuarios.exception.AutenticacionException;
+import cl.duoc.tutorvirtual.usuarios.exception.LimiteSolicitudesException;
 import cl.duoc.tutorvirtual.usuarios.exception.RecursoNoEncontradoException;
 import cl.duoc.tutorvirtual.usuarios.exception.ReglaNegocioException;
 import cl.duoc.tutorvirtual.usuarios.model.RolUsuario;
@@ -17,10 +18,17 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 
 @Service
 @RequiredArgsConstructor
 public class UsuarioService {
+
+    private static final String MENSAJE_RECUPERACION_NEUTRO =
+            "Si los datos ingresados coinciden con una cuenta institucional activa, "
+                    + "se generó un código de verificación temporal.";
+    private static final String AVISO_DEMO =
+            "Solo para evaluación académica (app.recovery.demo-mode=true): en producción el código se envía por correo y nunca en la respuesta HTTP.";
 
     private final UsuarioRepository usuarioRepository;
     private final JwtUtil jwtUtil;
@@ -30,6 +38,12 @@ public class UsuarioService {
 
     @Value("${app.recovery.expiration-minutes:15}")
     private long recoveryExpirationMinutes;
+
+    @Value("${app.recovery.max-attempts:5}")
+    private int recoveryMaxAttempts;
+
+    @Value("${app.recovery.cooldown-seconds:60}")
+    private long recoveryCooldownSeconds;
 
     @Transactional(readOnly = true)
     public AuthResponse iniciarSesion(LoginRequest request) {
@@ -99,51 +113,90 @@ public class UsuarioService {
         return UsuarioResponse.from(usuarioRepository.save(nuevo));
     }
 
+    /**
+     * Solicita código de recuperación sin revelar si el correo existe (anti-enumeración),
+     * aplicando límite de frecuencia (cooldown) y guardando únicamente el hash PBKDF2 del código.
+     */
     @Transactional
     public RecoverResponse solicitarRecuperacion(RecoverPasswordRequest request) {
-        Usuario usuario = usuarioRepository.findByEmailIgnoreCase(request.email().trim())
-                .orElseThrow(() -> new RecursoNoEncontradoException("No existe una cuenta asociada al correo indicado."));
-
-        if (!normalizarRut(usuario.getRut()).equalsIgnoreCase(normalizarRut(request.rut()))) {
-            throw new ReglaNegocioException("El RUT ingresado no coincide con el titular del correo.");
+        Optional<Usuario> opt = usuarioRepository.findByEmailIgnoreCase(request.email().trim());
+        if (opt.isEmpty()) {
+            return new RecoverResponse(MENSAJE_RECUPERACION_NEUTRO, null, null, null);
         }
 
-        String codigo = PasswordUtil.generarCodigoRecuperacion();
-        LocalDateTime expiraEn = LocalDateTime.now().plusMinutes(recoveryExpirationMinutes);
-        usuario.setCodigoRecuperacion(codigo);
+        Usuario usuario = opt.get();
+        LocalDateTime ahora = LocalDateTime.now();
+
+        if (usuario.getUltimaSolicitudRecuperacion() != null
+                && recoveryCooldownSeconds > 0
+                && ahora.isBefore(usuario.getUltimaSolicitudRecuperacion().plusSeconds(recoveryCooldownSeconds))) {
+            throw new LimiteSolicitudesException(
+                    "Debes esperar " + recoveryCooldownSeconds + " segundos antes de solicitar un nuevo código.");
+        }
+
+        if (!usuario.isActivo()
+                || !normalizarRut(usuario.getRut()).equalsIgnoreCase(normalizarRut(request.rut()))) {
+            usuario.setUltimaSolicitudRecuperacion(ahora);
+            usuarioRepository.save(usuario);
+            return new RecoverResponse(MENSAJE_RECUPERACION_NEUTRO, null, null, null);
+        }
+
+        String codigoPlano = PasswordUtil.generarCodigoRecuperacion();
+        LocalDateTime expiraEn = ahora.plusMinutes(recoveryExpirationMinutes);
+
+        usuario.setCodigoRecuperacionHash(PasswordUtil.hash(codigoPlano));
         usuario.setCodigoRecuperacionExpiraEn(expiraEn);
+        usuario.setIntentosRecuperacion(0);
+        usuario.setUltimaSolicitudRecuperacion(ahora);
         usuarioRepository.save(usuario);
 
         return new RecoverResponse(
-                "Código de verificación generado (válido por " + recoveryExpirationMinutes + " minutos).",
-                usuario.getEmail(),
-                recoveryDemoMode ? codigo : null,
-                expiraEn
+                MENSAJE_RECUPERACION_NEUTRO,
+                recoveryDemoMode ? codigoPlano : null,
+                expiraEn,
+                recoveryDemoMode ? AVISO_DEMO : null
         );
     }
 
-    @Transactional
+    /**
+     * Verifica el código hasheado, su vencimiento y el máximo de intentos fallidos antes de cambiar la contraseña.
+     */
+    @Transactional(noRollbackFor = ReglaNegocioException.class)
     public UsuarioResponse restablecerPassword(ResetPasswordRequest request) {
         Usuario usuario = usuarioRepository.findByEmailIgnoreCase(request.email().trim())
-                .orElseThrow(() -> new RecursoNoEncontradoException("No existe una cuenta asociada al correo indicado."));
+                .orElseThrow(() -> new ReglaNegocioException("El código de recuperación es inválido o ha expirado."));
 
-        if (usuario.getCodigoRecuperacion() == null
-                || !usuario.getCodigoRecuperacion().equals(request.codigoRecuperacion().trim())) {
-            throw new ReglaNegocioException("El código de recuperación es inválido.");
+        if (usuario.getCodigoRecuperacionHash() == null || usuario.getCodigoRecuperacionExpiraEn() == null) {
+            throw new ReglaNegocioException("El código de recuperación es inválido o ha expirado.");
         }
 
-        if (usuario.getCodigoRecuperacionExpiraEn() == null
-                || LocalDateTime.now().isAfter(usuario.getCodigoRecuperacionExpiraEn())) {
-            usuario.setCodigoRecuperacion(null);
-            usuario.setCodigoRecuperacionExpiraEn(null);
-            usuarioRepository.save(usuario);
+        if (LocalDateTime.now().isAfter(usuario.getCodigoRecuperacionExpiraEn())) {
+            limpiarRecuperacion(usuario);
             throw new ReglaNegocioException("El código de recuperación ha expirado. Solicita uno nuevo.");
         }
 
+        if (!PasswordUtil.matches(request.codigoRecuperacion().trim(), usuario.getCodigoRecuperacionHash())) {
+            int intentos = usuario.getIntentosRecuperacion() + 1;
+            if (intentos >= recoveryMaxAttempts) {
+                limpiarRecuperacion(usuario);
+                throw new ReglaNegocioException(
+                        "Se superó el máximo de intentos fallidos (" + recoveryMaxAttempts + "). Solicita un nuevo código.");
+            }
+            usuario.setIntentosRecuperacion(intentos);
+            usuarioRepository.save(usuario);
+            throw new ReglaNegocioException("El código de recuperación es inválido o ha expirado.");
+        }
+
         usuario.setPasswordHash(PasswordUtil.hash(request.nuevaPassword()));
-        usuario.setCodigoRecuperacion(null);
+        limpiarRecuperacion(usuario);
+        return UsuarioResponse.from(usuario);
+    }
+
+    private void limpiarRecuperacion(Usuario usuario) {
+        usuario.setCodigoRecuperacionHash(null);
         usuario.setCodigoRecuperacionExpiraEn(null);
-        return UsuarioResponse.from(usuarioRepository.save(usuario));
+        usuario.setIntentosRecuperacion(0);
+        usuarioRepository.save(usuario);
     }
 
     @Transactional(readOnly = true)

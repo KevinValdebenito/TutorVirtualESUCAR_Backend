@@ -4,7 +4,7 @@ import java.time.LocalDateTime;
 
 public record RecoverResponse(
         String mensaje,
-        String email,
         String codigoTemporal,
-        LocalDateTime expiraEn
+        LocalDateTime expiraEn,
+        String avisoModoEvaluacion
 ) {}

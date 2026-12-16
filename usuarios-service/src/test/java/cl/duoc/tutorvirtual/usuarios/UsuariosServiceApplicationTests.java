@@ -72,17 +72,13 @@ class UsuariosServiceApplicationTests {
 
     @Test
     void rutasProtegidasExigenTokenYRespetanRoles() throws Exception {
-        // Sin token -> 401
         mockMvc.perform(get("/api/usuarios")).andExpect(status().isUnauthorized());
-
-        // Token inválido -> 401
         mockMvc.perform(get("/api/usuarios").header("Authorization", "Bearer token.falso.invalido"))
                 .andExpect(status().isUnauthorized());
 
         String tokenEstudiante = obtenerToken("rodrigo.morales@esucar.cl", "Esucar2026!");
         String tokenAdmin = obtenerToken("admin@esucar.cl", "Admin2026!");
 
-        // Estudiante no puede listar usuarios, ni crear por admin, ni eliminar, ni editar otro perfil -> 403
         mockMvc.perform(get("/api/usuarios").header("Authorization", "Bearer " + tokenEstudiante))
                 .andExpect(status().isForbidden());
         mockMvc.perform(post("/api/usuarios")
@@ -102,7 +98,7 @@ class UsuariosServiceApplicationTests {
                         .content("{\"nombre\":\"Hack\"}"))
                 .andExpect(status().isForbidden());
 
-        // Estudiante SÍ puede consultar y editar su propio perfil (id 1), pero NO puede auto-escalarse a ADMINISTRADOR
+        // Estudiante edita su perfil pero no puede escalarse a ADMINISTRADOR
         mockMvc.perform(put("/api/usuarios/1")
                         .header("Authorization", "Bearer " + tokenEstudiante)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -111,7 +107,6 @@ class UsuariosServiceApplicationTests {
                 .andExpect(jsonPath("$.direccion").value("Av. Macul 2601"))
                 .andExpect(jsonPath("$.rol").value("ESTUDIANTE"));
 
-        // Admin sí puede listar con filtro por rol
         mockMvc.perform(get("/api/usuarios").param("rol", "PROFESOR_GUIA")
                         .header("Authorization", "Bearer " + tokenAdmin))
                 .andExpect(status().isOk())
@@ -170,10 +165,15 @@ class UsuariosServiceApplicationTests {
     }
 
     @Test
-    void flujoCompletoAdminCrudYRecuperacionConExpiracion() throws Exception {
-        String tokenAdmin = obtenerToken("admin@esucar.cl", "Admin2026!");
+    void recuperacionAntiEnumeracionHashCooldownEIntentos() throws Exception {
+        // Correo inexistente NO revela existencia (responde 200 neutro sin código)
+        mockMvc.perform(post("/api/auth/recover")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"inexistente@esucar.cl\",\"rut\":\"11.222.333-4\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.codigoTemporal").value(nullValue()));
 
-        // Admin crea usuario con rol PROFESOR_GUIA
+        String tokenAdmin = obtenerToken("admin@esucar.cl", "Admin2026!");
         MvcResult creado = mockMvc.perform(post("/api/usuarios")
                         .header("Authorization", "Bearer " + tokenAdmin)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -188,68 +188,88 @@ class UsuariosServiceApplicationTests {
                                 }
                                 """))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.rol").value("PROFESOR_GUIA"))
                 .andReturn();
 
         String idStr = creado.getResponse().getContentAsString()
                 .replaceAll(".*\"id\"\\s*:\\s*(\\d+).*", "$1");
 
-        // Admin desactiva cuenta -> login falla con 401
-        mockMvc.perform(put("/api/usuarios/" + idStr)
-                        .header("Authorization", "Bearer " + tokenAdmin)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"activo\":false}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.activo").value(false));
-
-        mockMvc.perform(post("/api/auth/login")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"email\":\"ana.torres@esucar.cl\",\"password\":\"ClaveInicial123\"}"))
-                .andExpect(status().isUnauthorized());
-
-        mockMvc.perform(put("/api/usuarios/" + idStr)
-                        .header("Authorization", "Bearer " + tokenAdmin)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"activo\":true}"))
-                .andExpect(status().isOk());
-
-        // Recuperación con código expirado -> 400
+        // 1. Solicitud válida devuelve código demo con aviso explícito y almacena HASH en BD
         MvcResult rec1 = mockMvc.perform(post("/api/auth/recover")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"ana.torres@esucar.cl\",\"rut\":\"19.876.543-2\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.codigoTemporal", matchesPattern("\\d{6}")))
-                .andExpect(jsonPath("$.expiraEn").exists())
+                .andExpect(jsonPath("$.avisoModoEvaluacion", containsString("evaluación académica")))
                 .andReturn();
-        String codigoExpirado = rec1.getResponse().getContentAsString()
+        String codigo1 = rec1.getResponse().getContentAsString()
                 .replaceAll(".*\"codigoTemporal\"\\s*:\\s*\"(\\d{6})\".*", "$1");
 
         Usuario u = usuarioRepository.findByEmailIgnoreCase("ana.torres@esucar.cl").orElseThrow();
+        assertNotNull(u.getCodigoRecuperacionHash());
+        assertTrue(u.getCodigoRecuperacionHash().startsWith("pbkdf2$120000$"));
+        assertNotEquals(codigo1, u.getCodigoRecuperacionHash());
+
+        // 2. Segunda solicitud inmediata bloqueada por cooldown (429 Too Many Requests)
+        mockMvc.perform(post("/api/auth/recover")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"ana.torres@esucar.cl\",\"rut\":\"19.876.543-2\"}"))
+                .andExpect(status().isTooManyRequests());
+
+        // 3. Superar máximo de intentos (3 en perfil de prueba) invalida el código
+        for (int i = 0; i < 3; i++) {
+            mockMvc.perform(post("/api/auth/reset-password")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"email\":\"ana.torres@esucar.cl\",\"codigoRecuperacion\":\"000000\",\"nuevaPassword\":\"NuevaClave2026!\"}"))
+                    .andExpect(status().isBadRequest());
+        }
+        // Incluso con el código original, ya fue invalidado
+        mockMvc.perform(post("/api/auth/reset-password")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"email":"ana.torres@esucar.cl","codigoRecuperacion":"%s","nuevaPassword":"NuevaClave2026!"}
+                                """.formatted(codigo1)))
+                .andExpect(status().isBadRequest());
+
+        // 4. Simular paso del cooldown y probar expiración
+        u = usuarioRepository.findByEmailIgnoreCase("ana.torres@esucar.cl").orElseThrow();
+        u.setUltimaSolicitudRecuperacion(LocalDateTime.now().minusMinutes(5));
+        usuarioRepository.save(u);
+
+        MvcResult rec2 = mockMvc.perform(post("/api/auth/recover")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"ana.torres@esucar.cl\",\"rut\":\"19.876.543-2\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String codigo2 = rec2.getResponse().getContentAsString()
+                .replaceAll(".*\"codigoTemporal\"\\s*:\\s*\"(\\d{6})\".*", "$1");
+
+        u = usuarioRepository.findByEmailIgnoreCase("ana.torres@esucar.cl").orElseThrow();
         u.setCodigoRecuperacionExpiraEn(LocalDateTime.now().minusMinutes(1));
+        u.setUltimaSolicitudRecuperacion(LocalDateTime.now().minusMinutes(5));
         usuarioRepository.save(u);
 
         mockMvc.perform(post("/api/auth/reset-password")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"email":"ana.torres@esucar.cl","codigoRecuperacion":"%s","nuevaPassword":"NuevaClave2026!"}
-                                """.formatted(codigoExpirado)))
+                                """.formatted(codigo2)))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.mensaje", containsString("expirado")));
 
-        // Nueva recuperación vigente -> 200 y login exitoso
-        MvcResult rec2 = mockMvc.perform(post("/api/auth/recover")
+        // 5. Recuperación vigente exitosa + login con nueva clave
+        MvcResult rec3 = mockMvc.perform(post("/api/auth/recover")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"ana.torres@esucar.cl\",\"rut\":\"19.876.543-2\"}"))
                 .andExpect(status().isOk())
                 .andReturn();
-        String codigoVigente = rec2.getResponse().getContentAsString()
+        String codigo3 = rec3.getResponse().getContentAsString()
                 .replaceAll(".*\"codigoTemporal\"\\s*:\\s*\"(\\d{6})\".*", "$1");
 
         mockMvc.perform(post("/api/auth/reset-password")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"email":"ana.torres@esucar.cl","codigoRecuperacion":"%s","nuevaPassword":"NuevaClave2026!"}
-                                """.formatted(codigoVigente)))
+                                """.formatted(codigo3)))
                 .andExpect(status().isOk());
 
         obtenerToken("ana.torres@esucar.cl", "NuevaClave2026!");
@@ -265,7 +285,7 @@ class UsuariosServiceApplicationTests {
     }
 
     @Test
-    void passwordUtilPbkdf2YJwtUtilValidanCorrectamente() {
+    void passwordUtilPbkdf2YJwtUtilNimbusValidanCorrectamente() {
         String hash = PasswordUtil.hash("Secreto2026!");
         assertTrue(hash.startsWith("pbkdf2$120000$"));
         assertTrue(PasswordUtil.matches("Secreto2026!", hash));

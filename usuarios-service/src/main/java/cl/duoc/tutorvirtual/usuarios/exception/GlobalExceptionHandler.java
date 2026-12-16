@@ -31,6 +31,11 @@ public class GlobalExceptionHandler {
         return responder(HttpStatus.UNAUTHORIZED, "Credenciales inválidas", ex.getMessage(), Map.of());
     }
 
+    @ExceptionHandler(LimiteSolicitudesException.class)
+    public ResponseEntity<ApiErrorResponse> manejarLimiteSolicitudes(LimiteSolicitudesException ex) {
+        return responder(HttpStatus.TOO_MANY_REQUESTS, "Demasiadas solicitudes", ex.getMessage(), Map.of());
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiErrorResponse> manejarValidaciones(MethodArgumentNotValidException ex) {
         Map<String, String> errores = new LinkedHashMap<>();

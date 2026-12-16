@@ -10,17 +10,19 @@ Backend REST desarrollado en **Java 17 + Spring Boot 4.2.0 + Spring Data JPA + H
 | `academico-service` | `8082` | `jdbc:h2:file:./data/academicodb` | `http://localhost:8082/h2-console` | CRUD protegido por JWT/RBAC de Hitos (Calendario ESUCAR 2026 con fecha estricta `dd/MM/yyyy`), Avances y FAQs. |
 
 ## Controles de Seguridad Implementados
-- **Hash lento de contraseñas:** `PBKDF2WithHmacSHA256` (120.000 iteraciones + salt aleatorio de 16 bytes por usuario).
-- **Autenticación y autorización JWT (HS256):** `POST /api/auth/login` emite un `Bearer token` firmado verificado por ambos microservicios (`Authorization: Bearer <token>`).
+- **Hash lento de contraseñas y códigos:** `PBKDF2WithHmacSHA256` (120.000 iteraciones + salt aleatorio de 16 bytes) tanto para contraseñas como para códigos de recuperación almacenados en BD.
+- **Autenticación y autorización JWT (Nimbus JOSE+JWT HS256):** `POST /api/auth/login` emite un `Bearer token` firmado y verificado con **Nimbus JOSE+JWT** en ambos microservicios, validando firma HS256, expiración (`exp`), emisor (`iss = tutorvirtual-esucar-usuarios`) y audiencia (`aud = tutorvirtual-esucar-api`).
 - **Control de acceso por rol (RBAC):**
   - `POST /api/auth/register` (público) siempre asigna el rol `ESTUDIANTE` (evita escalamiento de privilegios).
   - `POST /api/usuarios` y `DELETE /api/usuarios/{id}`: solo `ADMINISTRADOR`.
   - `PUT /api/usuarios/{id}`: el propio usuario (sin poder cambiar su rol/estado) o `ADMINISTRADOR`.
   - `POST /api/hitos` y `DELETE /api/hitos/{id}`: `COORDINADOR` y `ADMINISTRADOR`.
   - `PUT /api/hitos/{id}`: `PROFESOR_GUIA`, `COORDINADOR` y `ADMINISTRADOR`.
-  - `POST/PUT/DELETE /api/avances`: `ESTUDIANTE` (solo sobre sus propios avances; `autorEmail` se toma directamente del token JWT) y `ADMINISTRADOR`.
+  - `POST/PUT/DELETE /api/avances`: `ESTUDIANTE` (solo sobre sus propios avances; el cliente no envía `autorEmail`, el servidor lo toma exclusivamente del token JWT verificado) y `ADMINISTRADOR`.
   - `POST/PUT/DELETE /api/faqs`: `PROFESOR_GUIA`, `COORDINADOR` y `ADMINISTRADOR`.
-- **Recuperación segura con vencimiento:** código de 6 dígitos con expiración de 15 minutos (`app.recovery.demo-mode=true` muestra el código en modo académico sin SMTP).
+- **Recuperación segura de contraseña:**
+  - Código de 6 dígitos almacenado únicamente como **hash PBKDF2**, con expiración de **15 minutos**, límite de **5 intentos fallidos** (invalida el código al superarlo), enfriamiento de **60 segundos** entre solicitudes (`429 Too Many Requests`) y respuesta neutra **anti-enumeración** (no revela si el correo existe).
+  - **Modo de evaluación académica (`app.recovery.demo-mode=true`):** expone `codigoTemporal` con un aviso explícito (`avisoModoEvaluacion`) únicamente para permitir probar el flujo en laboratorio sin servidor SMTP; en producción se desactiva (`false`).
 - **Red y consola local:** H2 console limitada a `localhost` (`web-allow-others=false`) y CORS restringido a `localhost`, `127.0.0.1` y `10.0.2.2`.
 - **Umbral obligatorio de cobertura:** `mvnw verify` ejecuta **JaCoCo** y exige un mínimo de **80%** de cobertura de líneas.
 
