@@ -6,11 +6,28 @@ Backend REST desarrollado en **Java 17 + Spring Boot 4.2.0 + Spring Data JPA + H
 
 | Microservicio | Puerto | Base de datos H2 | Consola H2 (solo `localhost`) | Responsabilidad |
 | :--- | :---: | :--- | :--- | :--- |
-| `usuarios-service` | `8081` | `jdbc:h2:file:./data/usuariosdb` | `http://localhost:8081/h2-console` | Autenticación, registro, recuperación de contraseña, 4 roles institucionales y CRUD de usuarios/perfiles. |
-| `academico-service` | `8082` | `jdbc:h2:file:./data/academicodb` | `http://localhost:8082/h2-console` | CRUD completo de Hitos (Calendario ESUCAR 2026), Avances de tesis y Preguntas Frecuentes (FAQs). |
+| `usuarios-service` | `8081` | `jdbc:h2:file:./data/usuariosdb` | `http://localhost:8081/h2-console` | Autenticación JWT (HS256), registro público (`ESTUDIANTE`), recuperación con expiración (15 min), 4 roles y CRUD de usuarios. |
+| `academico-service` | `8082` | `jdbc:h2:file:./data/academicodb` | `http://localhost:8082/h2-console` | CRUD protegido por JWT/RBAC de Hitos (Calendario ESUCAR 2026 con fecha estricta `dd/MM/yyyy`), Avances y FAQs. |
 
-> **Nota para emulador Android:** desde Android Studio Emulator, `localhost` del PC se accede mediante `http://10.0.2.2:8081/` y `http://10.0.2.2:8082/`.  
-> **Seguridad en redes compartidas:** la consola H2 está restringida únicamente a `localhost` (`web-allow-others=false`), CORS solo habilita orígenes locales (`localhost`, `127.0.0.1`, `10.0.2.2`) y las contraseñas se almacenan encriptadas con **SHA-256 + salt aleatorio**.
+## Controles de Seguridad Implementados
+- **Secreto JWT externo obligatorio (cero claves en el repositorio):** ambos microservicios exigen la variable de entorno `JWT_SECRET` (mínimo 32 bytes) para arrancar; el servicio falla al iniciar si falta o es corta. El script `iniciar-backend.ps1` genera automáticamente un `JWT_SECRET` aleatorio efímero de 48 bytes en memoria compartido por ambos servicios.
+- **Hash lento de contraseñas y códigos:** `PBKDF2WithHmacSHA256` (120.000 iteraciones + salt aleatorio de 16 bytes) tanto para contraseñas como para códigos de recuperación almacenados en BD.
+- **Autenticación y autorización JWT (Nimbus JOSE+JWT HS256):** `POST /api/auth/login` emite un `Bearer token` firmado y verificado con **Nimbus JOSE+JWT** en ambos microservicios, validando firma HS256, expiración (`exp`), emisor (`iss = tutorvirtual-esucar-usuarios`) y audiencia (`aud = tutorvirtual-esucar-api`).
+- **Control de acceso por rol (RBAC) y propiedad de datos:**
+  - `POST /api/auth/register` (público) siempre asigna el rol `ESTUDIANTE` (evita escalamiento de privilegios).
+  - `POST /api/usuarios` y `DELETE /api/usuarios/{id}`: solo `ADMINISTRADOR`.
+  - `PUT /api/usuarios/{id}`: el propio usuario (sin poder cambiar su rol/estado) o `ADMINISTRADOR`.
+  - `POST /api/hitos` y `DELETE /api/hitos/{id}`: `COORDINADOR` y `ADMINISTRADOR`.
+  - `PUT /api/hitos/{id}`: `PROFESOR_GUIA`, `COORDINADOR` y `ADMINISTRADOR`.
+  - `GET /api/avances` y `GET /api/avances/{id}`: `ESTUDIANTE` solo puede leer **sus propios avances** (`403` sobre avances ajenos); `PROFESOR_GUIA`, `COORDINADOR` y `ADMINISTRADOR` tienen acceso de supervisión.
+  - `POST/PUT/DELETE /api/avances`: `ESTUDIANTE` (solo sobre sus propios avances; el cliente no envía `autorEmail`, el servidor lo toma exclusivamente del token JWT verificado) y `ADMINISTRADOR`.
+  - `POST/PUT/DELETE /api/faqs`: `PROFESOR_GUIA`, `COORDINADOR` y `ADMINISTRADOR`.
+- **Recuperación segura de contraseña:**
+  - Código de 6 dígitos almacenado únicamente como **hash PBKDF2**, con expiración de **15 minutos** y límite de **5 intentos fallidos** (invalida el código al superarlo).
+  - Enfriamiento de **60 segundos** por **(IP cliente + correo normalizado)** independiente de si la cuenta existe (`429 Too Many Requests` consistente: evita enumeración y evita que una IP externa bloquee al titular real).
+  - **Pendiente para producción (SMTP):** el envío real del código por correo electrónico (SMTP / proveedor transaccional) queda pendiente fuera del alcance académico. Para poder demostrar y evaluar el flujo completo en laboratorio sin servidor SMTP, `app.recovery.demo-mode=true` incluye `codigoTemporal` junto a `avisoModoEvaluacion` (con `demo-mode=false`, el código no se expone hasta integrar un servicio SMTP).
+- **Red y consola local:** H2 console limitada a `localhost` (`web-allow-others=false`) y CORS restringido a `localhost`, `127.0.0.1` y `10.0.2.2`.
+- **Umbral obligatorio de cobertura:** `mvnw verify` ejecuta **JaCoCo** y exige un mínimo de **80%** de cobertura de líneas.
 
 ---
 
@@ -25,32 +42,9 @@ Backend REST desarrollado en **Java 17 + Spring Boot 4.2.0 + Spring Data JPA + H
 
 ---
 
-## Endpoints Expuestos
-
-### 1. `usuarios-service` (`http://localhost:8081`)
-- `GET /api/health` — Estado del microservicio
-- `GET /api/roles` — Catálogo de los 4 roles y sus permisos
-- `POST /api/auth/login` — Inicio de sesión
-- `POST /api/auth/register` — Registro de nuevo usuario
-- `POST /api/auth/recover` — Solicitud de código de recuperación (valida correo + RUT)
-- `POST /api/auth/reset-password` — Restablecimiento de contraseña con código
-- `GET /api/usuarios` — Listar usuarios (filtro opcional `?rol=ESTUDIANTE`)
-- `GET /api/usuarios/{id}` — Obtener usuario por ID
-- `POST /api/usuarios` — Crear usuario (Admin)
-- `PUT /api/usuarios/{id}` — Actualizar perfil o usuario
-- `DELETE /api/usuarios/{id}` — Eliminar usuario
-
-### 2. `academico-service` (`http://localhost:8082`)
-- `GET /api/health` — Estado del microservicio
-- `GET /api/hitos` (opcional `?estado=EN_DESARROLLO`) / `GET /api/hitos/{id}` / `POST /api/hitos` / `PUT /api/hitos/{id}` / `DELETE /api/hitos/{id}`
-- `GET /api/avances` (opcional `?hitoId=1`) / `GET /api/avances/{id}` / `POST /api/avances` / `PUT /api/avances/{id}` / `DELETE /api/avances/{id}`
-- `GET /api/faqs` (opcional `?categoria=&q=`) / `GET /api/faqs/categorias` / `GET /api/faqs/{id}` / `POST /api/faqs` / `PUT /api/faqs/{id}` / `DELETE /api/faqs/{id}`
-
----
-
 ## Ejemplos de Solicitudes y Respuestas (JSON para Postman / Retrofit)
 
-### Inicio de sesión — `POST http://localhost:8081/api/auth/login`
+### 1. Inicio de sesión — `POST http://localhost:8081/api/auth/login` (Público)
 **Request:**
 ```json
 {
@@ -62,6 +56,7 @@ Backend REST desarrollado en **Java 17 + Spring Boot 4.2.0 + Spring Data JPA + H
 ```json
 {
   "mensaje": "Sesión iniciada correctamente como Estudiante",
+  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
   "usuario": {
     "id": 1,
     "nombre": "Sargento 2° Rodrigo Morales",
@@ -81,7 +76,7 @@ Backend REST desarrollado en **Java 17 + Spring Boot 4.2.0 + Spring Data JPA + H
 }
 ```
 
-### Recuperar contraseña — `POST http://localhost:8081/api/auth/recover`
+### 2. Recuperar contraseña — `POST http://localhost:8081/api/auth/recover` (Público)
 **Request:**
 ```json
 {
@@ -92,43 +87,15 @@ Backend REST desarrollado en **Java 17 + Spring Boot 4.2.0 + Spring Data JPA + H
 **Response (`200 OK`):**
 ```json
 {
-  "mensaje": "Código de verificación generado correctamente. Úsalo para restablecer tu contraseña.",
+  "mensaje": "Código de verificación generado (válido por 15 minutos).",
   "email": "rodrigo.morales@esucar.cl",
-  "codigoTemporal": "482910"
+  "codigoTemporal": "482910",
+  "expiraEn": "2026-12-15T23:55:00"
 }
 ```
 
-### Actualizar hito — `PUT http://localhost:8082/api/hitos/1`
-**Request:**
-```json
-{
-  "titulo": "Hito 1: Planteamiento del Problema (Estado de Avance 1)",
-  "descripcion": "Definir el problema de investigación en seguridad pública y objetivos.",
-  "fechaLimite": "24/04/2026",
-  "estado": "APROBADO",
-  "porcentajeAvance": 100,
-  "comentariosDocente": "Objetivos correctamente alineados a la matriz de consistencia."
-}
-```
-**Response (`200 OK`):**
-```json
-{
-  "id": 1,
-  "titulo": "Hito 1: Planteamiento del Problema (Estado de Avance 1)",
-  "descripcion": "Definir el problema de investigación en seguridad pública y objetivos.",
-  "formatoRequerido": "Documento Word / PDF bajo norma institucional ESUCAR y APA 7",
-  "fechaLimite": "24/04/2026",
-  "estado": "APROBADO",
-  "porcentajeAvance": 100,
-  "ponderacion": "20%",
-  "asignatura": "Trabajo de Título II",
-  "comentariosDocente": "Objetivos correctamente alineados a la matriz de consistencia.",
-  "criteriosEvaluacion": "Problema claramente delimitado\nPregunta de investigación coherente\nObjetivos general y específicos alineados con matriz de consistencia"
-}
-```
-
-### Registrar avance — `POST http://localhost:8082/api/avances`
-> La app móvil debe enviar el correo real del usuario autenticado en `autorEmail`.
+### 3. Registrar avance — `POST http://localhost:8082/api/avances`
+> Header obligatorio: `Authorization: Bearer <token>` (roles `ESTUDIANTE` o `ADMINISTRADOR`). El servidor asigna `autorEmail` directamente desde el token autenticado.
 
 **Request:**
 ```json
@@ -136,8 +103,7 @@ Backend REST desarrollado en **Java 17 + Spring Boot 4.2.0 + Spring Data JPA + H
   "hitoId": 1,
   "titulo": "Matriz de consistencia revisada",
   "descripcion": "Se ajustaron los verbos de los 3 objetivos específicos según pauta ESUCAR.",
-  "horasDedicadas": 3,
-  "autorEmail": "rodrigo.morales@esucar.cl"
+  "horasDedicadas": 3
 }
 ```
 **Response (`201 Created`):**
@@ -154,16 +120,18 @@ Backend REST desarrollado en **Java 17 + Spring Boot 4.2.0 + Spring Data JPA + H
 }
 ```
 
-### Respuesta estándar de error (`400 Bad Request` / `401` / `404`)
+### 4. Actualizar hito — `PUT http://localhost:8082/api/hitos/1`
+> Header obligatorio: `Authorization: Bearer <token>` (roles `PROFESOR_GUIA`, `COORDINADOR` o `ADMINISTRADOR`). La fecha límite se valida estrictamente como calendario real `dd/MM/yyyy`.
+
+**Request:**
 ```json
 {
-  "timestamp": "2026-12-15T23:00:00Z",
-  "status": 400,
-  "error": "Datos de entrada inválidos",
-  "mensaje": "Revise los campos marcados en la solicitud.",
-  "detalles": {
-    "autorEmail": "El correo del autor debe tener formato válido"
-  }
+  "titulo": "Hito 1: Planteamiento del Problema (Estado de Avance 1)",
+  "descripcion": "Definir el problema de investigación en seguridad pública y objetivos.",
+  "fechaLimite": "24/04/2026",
+  "estado": "APROBADO",
+  "porcentajeAvance": 100,
+  "comentariosDocente": "Objetivos correctamente alineados a la matriz de consistencia."
 }
 ```
 
@@ -176,22 +144,11 @@ Backend REST desarrollado en **Java 17 + Spring Boot 4.2.0 + Spring Data JPA + H
 .\iniciar-backend.ps1
 ```
 
-### Ejecución manual
+### Verificar pruebas y umbral JaCoCo (≥ 80%)
 ```powershell
-# Terminal 1
-cd usuarios-service
-.\mvnw.cmd spring-boot:run
-
-# Terminal 2
-cd academico-service
-.\mvnw.cmd spring-boot:run
+cd usuarios-service; .\mvnw.cmd verify
+cd ..\academico-service; .\mvnw.cmd verify
 ```
-
-### Ejecutar pruebas y ver reporte de cobertura JaCoCo
-```powershell
-cd usuarios-service; .\mvnw.cmd test
-cd ..\academico-service; .\mvnw.cmd test
-```
-Los reportes HTML de cobertura se generan automáticamente en:
+Reportes HTML generados en:
 - `usuarios-service/target/site/jacoco/index.html`
 - `academico-service/target/site/jacoco/index.html`

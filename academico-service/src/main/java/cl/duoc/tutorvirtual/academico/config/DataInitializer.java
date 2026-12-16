@@ -9,6 +9,7 @@ import cl.duoc.tutorvirtual.academico.repository.HitoRepository;
 import cl.duoc.tutorvirtual.academico.repository.PreguntaFrecuenteRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.CommandLineRunner;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -17,6 +18,7 @@ import java.util.List;
  * Carga inicial de Hitos (Calendario Académico ESUCAR 2026), Avances y FAQs por capítulo.
  */
 @Component
+@Order(2)
 @RequiredArgsConstructor
 public class DataInitializer implements CommandLineRunner {
 
@@ -95,6 +97,7 @@ public class DataInitializer implements CommandLineRunner {
                 avanceRepository.saveAll(List.of(
                         Avance.builder()
                                 .hitoId(primerHitoId)
+                                .autorUsuarioId(1L)
                                 .titulo("Redacción preliminar de objetivos")
                                 .descripcion("Se redactó el objetivo general y 3 objetivos específicos alineados a la pauta y matriz de consistencia.")
                                 .fecha("10/04/2026")
@@ -103,6 +106,7 @@ public class DataInitializer implements CommandLineRunner {
                                 .build(),
                         Avance.builder()
                                 .hitoId(primerHitoId)
+                                .autorUsuarioId(1L)
                                 .titulo("Recopilación de antecedentes institucionales")
                                 .descripcion("Se revisaron estadísticas oficiales de patrullaje preventivo y normativa vigente de Carabineros de Chile.")
                                 .fecha("15/04/2026")

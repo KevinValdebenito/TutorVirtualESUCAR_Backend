@@ -2,7 +2,10 @@ package cl.duoc.tutorvirtual.usuarios.controller;
 
 import cl.duoc.tutorvirtual.usuarios.dto.*;
 import cl.duoc.tutorvirtual.usuarios.model.RolUsuario;
+import cl.duoc.tutorvirtual.usuarios.security.JwtAuthFilter;
+import cl.duoc.tutorvirtual.usuarios.security.JwtUtil;
 import cl.duoc.tutorvirtual.usuarios.service.UsuarioService;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -44,14 +47,17 @@ public class UsuarioController {
 
     @PostMapping("/usuarios")
     public ResponseEntity<UsuarioResponse> crear(@Valid @RequestBody RegisterRequest request) {
-        return ResponseEntity.status(HttpStatus.CREATED).body(usuarioService.registrar(request));
+        return ResponseEntity.status(HttpStatus.CREATED).body(usuarioService.crearPorAdministrador(request));
     }
 
     @PutMapping("/usuarios/{id}")
     public ResponseEntity<UsuarioResponse> actualizar(
             @PathVariable Long id,
-            @Valid @RequestBody UpdateUsuarioRequest request) {
-        return ResponseEntity.ok(usuarioService.actualizar(id, request));
+            @Valid @RequestBody UpdateUsuarioRequest request,
+            HttpServletRequest httpRequest) {
+        JwtUtil.JwtClaims claims = (JwtUtil.JwtClaims) httpRequest.getAttribute(JwtAuthFilter.ATTR_CLAIMS);
+        boolean esAdmin = claims != null && claims.rol() == RolUsuario.ADMINISTRADOR;
+        return ResponseEntity.ok(usuarioService.actualizar(id, request, esAdmin));
     }
 
     @DeleteMapping("/usuarios/{id}")

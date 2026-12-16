@@ -26,6 +26,11 @@ public class GlobalExceptionHandler {
         return responder(HttpStatus.BAD_REQUEST, "Error de validación de negocio", ex.getMessage(), Map.of());
     }
 
+    @ExceptionHandler(AccesoDenegadoException.class)
+    public ResponseEntity<ApiErrorResponse> manejarAccesoDenegado(AccesoDenegadoException ex) {
+        return responder(HttpStatus.FORBIDDEN, "Acceso denegado", ex.getMessage(), Map.of());
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiErrorResponse> manejarValidaciones(MethodArgumentNotValidException ex) {
         Map<String, String> errores = new LinkedHashMap<>();

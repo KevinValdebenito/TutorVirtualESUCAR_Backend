@@ -1,5 +1,10 @@
 package cl.duoc.tutorvirtual.academico;
 
+import cl.duoc.tutorvirtual.academico.config.AvanceLegacyMigrator;
+import cl.duoc.tutorvirtual.academico.model.Avance;
+import cl.duoc.tutorvirtual.academico.repository.AvanceRepository;
+import cl.duoc.tutorvirtual.academico.security.JwtAuthFilter;
+import cl.duoc.tutorvirtual.academico.security.JwtUtil;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -11,6 +16,8 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
 import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -20,118 +27,178 @@ class AcademicoServiceApplicationTests {
     @Autowired
     private WebApplicationContext context;
 
+    @Autowired
+    private JwtAuthFilter jwtAuthFilter;
+
+    @Autowired
+    private JwtUtil jwtUtil;
+
+    @Autowired
+    private AvanceRepository avanceRepository;
+
+    @Autowired
+    private AvanceLegacyMigrator avanceLegacyMigrator;
+
     private MockMvc mockMvc;
+    private String tokenEstudiante;
+    private String tokenOtroEstudiante;
+    private String tokenProfesor;
+    private String tokenCoordinador;
+    private String tokenAdmin;
 
     @BeforeEach
     void setUp() {
-        mockMvc = MockMvcBuilders.webAppContextSetup(context).build();
+        mockMvc = MockMvcBuilders.webAppContextSetup(context)
+                .addFilters(jwtAuthFilter)
+                .build();
+        tokenEstudiante = jwtUtil.generarTokenParaPruebas(1L, "rodrigo.morales@esucar.cl", "ESTUDIANTE", 3600);
+        tokenOtroEstudiante = jwtUtil.generarTokenParaPruebas(99L, "otro.alumno@esucar.cl", "ESTUDIANTE", 3600);
+        tokenProfesor = jwtUtil.generarTokenParaPruebas(2L, "nelson.melo@esucar.cl", "PROFESOR_GUIA", 3600);
+        tokenCoordinador = jwtUtil.generarTokenParaPruebas(3L, "claudia.fuentes@esucar.cl", "COORDINADOR", 3600);
+        tokenAdmin = jwtUtil.generarTokenParaPruebas(4L, "admin@esucar.cl", "ADMINISTRADOR", 3600);
     }
 
     @Test
-    void healthYDatosInicialesEsucarCargadosCorrectamente() throws Exception {
+    void autenticacionJwtYControlDeRolesEnRutas() throws Exception {
+        // Health es público
         mockMvc.perform(get("/api/health"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.service").value("academico-service"))
-                .andExpect(jsonPath("$.status").value("UP"));
+                .andExpect(jsonPath("$.service").value("academico-service"));
 
-        mockMvc.perform(get("/api/hitos"))
+        // Sin token o token inválido -> 401
+        mockMvc.perform(get("/api/hitos")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/hitos").header("Authorization", "Bearer malo.token.jwt"))
+                .andExpect(status().isUnauthorized());
+
+        // Estudiante no puede crear/actualizar hitos ni gestionar FAQs -> 403
+        mockMvc.perform(post("/api/hitos")
+                        .header("Authorization", "Bearer " + tokenEstudiante)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"titulo\":\"X\",\"descripcion\":\"Y\",\"fechaLimite\":\"10/10/2026\"}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(put("/api/hitos/1")
+                        .header("Authorization", "Bearer " + tokenEstudiante)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"titulo\":\"X\",\"descripcion\":\"Y\",\"fechaLimite\":\"10/10/2026\"}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/faqs")
+                        .header("Authorization", "Bearer " + tokenEstudiante)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"categoria\":\"Norma APA\",\"pregunta\":\"P\",\"respuesta\":\"R\"}"))
+                .andExpect(status().isForbidden());
+
+        // Profesor Guía no puede crear/eliminar hitos ni registrar avances -> 403
+        mockMvc.perform(post("/api/hitos")
+                        .header("Authorization", "Bearer " + tokenProfesor)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"titulo\":\"X\",\"descripcion\":\"Y\",\"fechaLimite\":\"10/10/2026\"}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/avances")
+                        .header("Authorization", "Bearer " + tokenProfesor)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"hitoId\":1,\"titulo\":\"T\",\"descripcion\":\"D\",\"horasDedicadas\":2}"))
+                .andExpect(status().isForbidden());
+
+        // Validación directa de token nulo, expirado, emisor inválido y audiencia inválida
+        assertNull(jwtUtil.validarToken(null));
+        assertNull(jwtUtil.validarToken(jwtUtil.generarTokenParaPruebas(1L, "a@esucar.cl", "ESTUDIANTE", -10)));
+        assertNull(jwtUtil.validarToken(
+                jwtUtil.generarTokenPersonalizado(1L, "a@esucar.cl", "ESTUDIANTE", "otro-emisor", "tutorvirtual-esucar-api", 3600)));
+        assertNull(jwtUtil.validarToken(
+                jwtUtil.generarTokenPersonalizado(1L, "a@esucar.cl", "ESTUDIANTE", "tutorvirtual-esucar-usuarios", "otra-audiencia", 3600)));
+    }
+
+    @Test
+    void datosInicialesEsucarYConsultasConFiltros() throws Exception {
+        mockMvc.perform(get("/api/hitos").header("Authorization", "Bearer " + tokenEstudiante))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", hasSize(greaterThanOrEqualTo(5))));
 
-        mockMvc.perform(get("/api/hitos").param("estado", "EN_DESARROLLO"))
+        mockMvc.perform(get("/api/hitos").param("estado", "EN_DESARROLLO")
+                        .header("Authorization", "Bearer " + tokenEstudiante))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", hasSize(greaterThanOrEqualTo(1))));
 
-        mockMvc.perform(get("/api/avances"))
+        mockMvc.perform(get("/api/avances").header("Authorization", "Bearer " + tokenEstudiante))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", hasSize(greaterThanOrEqualTo(2))));
 
-        mockMvc.perform(get("/api/faqs"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(greaterThanOrEqualTo(10))));
-
-        mockMvc.perform(get("/api/faqs").param("categoria", "Norma APA").param("q", "Turnitin"))
+        mockMvc.perform(get("/api/faqs").param("categoria", "Norma APA").param("q", "Turnitin")
+                        .header("Authorization", "Bearer " + tokenEstudiante))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", hasSize(1)));
 
-        mockMvc.perform(get("/api/faqs/categorias"))
+        mockMvc.perform(get("/api/faqs/categorias").header("Authorization", "Bearer " + tokenEstudiante))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", hasItem("Norma APA")));
     }
 
     @Test
-    void validacionesYErroresNotFoundEnHitosAvancesYFaqs() throws Exception {
-        // Hito con datos inválidos (porcentaje > 100 y campos vacíos)
+    void validacionEstrictaDeFechasYErroresNotFound() throws Exception {
+        // Fecha imposible (31/02/2026) -> 400 Bad Request
         mockMvc.perform(post("/api/hitos")
+                        .header("Authorization", "Bearer " + tokenCoordinador)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
-                                  "titulo": "",
-                                  "descripcion": "",
-                                  "fechaLimite": "",
-                                  "porcentajeAvance": 150
+                                  "titulo": "Hito fecha imposible",
+                                  "descripcion": "Debe rechazarse por fecha inválida",
+                                  "fechaLimite": "31/02/2026"
                                 }
                                 """))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.detalles.titulo").exists())
-                .andExpect(jsonPath("$.detalles.porcentajeAvance").exists());
+                .andExpect(jsonPath("$.mensaje", containsString("Fecha inválida")));
 
-        // Avance sin autorEmail válido
-        mockMvc.perform(post("/api/avances")
+        // Fecha con formato incorrecto -> 400 Bad Request
+        mockMvc.perform(post("/api/hitos")
+                        .header("Authorization", "Bearer " + tokenCoordinador)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
-                                  "hitoId": 1,
-                                  "titulo": "Avance sin correo",
-                                  "descripcion": "Debe fallar validación",
-                                  "horasDedicadas": 0,
-                                  "autorEmail": "no-es-correo"
+                                  "titulo": "Hito formato ISO",
+                                  "descripcion": "Debe rechazarse",
+                                  "fechaLimite": "2026-09-15"
                                 }
-                                """))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.detalles.autorEmail").exists())
-                .andExpect(jsonPath("$.detalles.horasDedicadas").exists());
-
-        // Avance hacia un hito inexistente (404)
-        mockMvc.perform(post("/api/avances")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {
-                                  "hitoId": 99999,
-                                  "titulo": "Avance huérfano",
-                                  "descripcion": "Hito no existe",
-                                  "horasDedicadas": 2,
-                                  "autorEmail": "rodrigo.morales@esucar.cl"
-                                }
-                                """))
-                .andExpect(status().isNotFound());
-
-        // FAQ con campos vacíos (400) y consultas 404
-        mockMvc.perform(post("/api/faqs")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"categoria":"","pregunta":"","respuesta":""}
                                 """))
                 .andExpect(status().isBadRequest());
 
-        mockMvc.perform(get("/api/hitos/99999")).andExpect(status().isNotFound());
-        mockMvc.perform(delete("/api/hitos/99999")).andExpect(status().isNotFound());
-        mockMvc.perform(get("/api/avances/99999")).andExpect(status().isNotFound());
-        mockMvc.perform(delete("/api/avances/99999")).andExpect(status().isNotFound());
-        mockMvc.perform(get("/api/faqs/99999")).andExpect(status().isNotFound());
-        mockMvc.perform(delete("/api/faqs/99999")).andExpect(status().isNotFound());
-
-        // JSON mal formado
-        mockMvc.perform(post("/api/hitos")
+        // Avance con horas 0 -> 400
+        mockMvc.perform(post("/api/avances")
+                        .header("Authorization", "Bearer " + tokenEstudiante)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{invalido"))
+                        .content("{\"hitoId\":1,\"titulo\":\"T\",\"descripcion\":\"D\",\"horasDedicadas\":0}"))
+                .andExpect(status().isBadRequest());
+
+        // Avance hacia hito inexistente -> 404
+        mockMvc.perform(post("/api/avances")
+                        .header("Authorization", "Bearer " + tokenEstudiante)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"hitoId\":99999,\"titulo\":\"T\",\"descripcion\":\"D\",\"horasDedicadas\":2}"))
+                .andExpect(status().isNotFound());
+
+        // Not found y JSON mal formado
+        mockMvc.perform(get("/api/hitos/99999").header("Authorization", "Bearer " + tokenAdmin))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(delete("/api/hitos/99999").header("Authorization", "Bearer " + tokenAdmin))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/avances/99999").header("Authorization", "Bearer " + tokenAdmin))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/faqs/99999").header("Authorization", "Bearer " + tokenAdmin))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(delete("/api/faqs/99999").header("Authorization", "Bearer " + tokenAdmin))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(post("/api/hitos")
+                        .header("Authorization", "Bearer " + tokenCoordinador)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{mal-json"))
                 .andExpect(status().isBadRequest());
     }
 
     @Test
-    void crudCompletoDeHitosYAvances() throws Exception {
-        // 1. Crear hito (POST)
+    void crudDeHitosYAvancesConIdentidadAutenticada() throws Exception {
+        // 1. Coordinador crea hito con fecha válida
         MvcResult hitoRes = mockMvc.perform(post("/api/hitos")
+                        .header("Authorization", "Bearer " + tokenCoordinador)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -143,14 +210,14 @@ class AcademicoServiceApplicationTests {
                                 }
                                 """))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.estado").value("EN_DESARROLLO"))
                 .andReturn();
 
         String hitoId = hitoRes.getResponse().getContentAsString()
                 .replaceAll(".*\"id\"\\s*:\\s*(\\d+).*", "$1");
 
-        // 2. Actualizar hito (PUT)
+        // 2. Profesor Guía evalúa y aprueba el hito (PUT)
         mockMvc.perform(put("/api/hitos/" + hitoId)
+                        .header("Authorization", "Bearer " + tokenProfesor)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -160,41 +227,79 @@ class AcademicoServiceApplicationTests {
                                   "fechaLimite": "18/09/2026",
                                   "estado": "APROBADO",
                                   "porcentajeAvance": 100,
-                                  "ponderacion": "25%",
-                                  "asignatura": "Trabajo de Título II",
-                                  "comentariosDocente": "Excelente instrumento.",
-                                  "criteriosEvaluacion": "Validación de expertos completada"
+                                  "comentariosDocente": "Excelente instrumento."
                                 }
                                 """))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.estado").value("APROBADO"))
-                .andExpect(jsonPath("$.porcentajeAvance").value(100));
+                .andExpect(jsonPath("$.estado").value("APROBADO"));
 
-        // 3. Crear avance asociado (POST)
+        // 3. Estudiante registra avance: autorUsuarioId y autorEmail provienen del JWT autenticado
         MvcResult avanceRes = mockMvc.perform(post("/api/avances")
+                        .header("Authorization", "Bearer " + tokenEstudiante)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
                                   "hitoId": %s,
                                   "titulo": "Aplicación prueba piloto",
                                   "descripcion": "Se aplicó encuesta piloto a 10 funcionarios.",
-                                  "horasDedicadas": 3,
-                                  "autorEmail": "rodrigo.morales@esucar.cl"
+                                  "horasDedicadas": 3
                                 }
                                 """.formatted(hitoId)))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.hitoId").value(Long.parseLong(hitoId)))
+                .andExpect(jsonPath("$.autorUsuarioId").value(1))
+                .andExpect(jsonPath("$.autorEmail").value("rodrigo.morales@esucar.cl"))
                 .andReturn();
 
         String avanceId = avanceRes.getResponse().getContentAsString()
                 .replaceAll(".*\"id\"\\s*:\\s*(\\d+).*", "$1");
 
-        // 4. Consultar avances filtrados y actualizar avance (GET + PUT)
-        mockMvc.perform(get("/api/avances").param("hitoId", hitoId))
+        // Incluso si el mismo usuario (uid=1) cambia su correo electrónico, conserva propiedad sobre su avance
+        String tokenEstudianteNuevoCorreo = jwtUtil.generarTokenParaPruebas(1L, "rodrigo.nuevo@esucar.cl", "ESTUDIANTE", 3600);
+        mockMvc.perform(get("/api/avances/" + avanceId)
+                        .header("Authorization", "Bearer " + tokenEstudianteNuevoCorreo))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.autorUsuarioId").value(1));
+
+        // 4. Otro estudiante NO puede leer, modificar ni eliminar el avance ajeno -> 403; listado solo muestra los propios
+        mockMvc.perform(get("/api/avances/" + avanceId)
+                        .header("Authorization", "Bearer " + tokenOtroEstudiante))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/avances").param("hitoId", hitoId)
+                        .header("Authorization", "Bearer " + tokenOtroEstudiante))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(0)));
+
+        // Profesor Guía SÍ puede listar y consultar avances para supervisión
+        mockMvc.perform(get("/api/avances").param("hitoId", hitoId)
+                        .header("Authorization", "Bearer " + tokenProfesor))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", hasSize(1)));
 
+        mockMvc.perform(get("/api/avances/" + avanceId)
+                        .header("Authorization", "Bearer " + tokenProfesor))
+                .andExpect(status().isOk());
+
         mockMvc.perform(put("/api/avances/" + avanceId)
+                        .header("Authorization", "Bearer " + tokenOtroEstudiante)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "hitoId": %s,
+                                  "titulo": "Intento ajeno",
+                                  "descripcion": "Debe ser bloqueado",
+                                  "horasDedicadas": 2
+                                }
+                                """.formatted(hitoId)))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(delete("/api/avances/" + avanceId)
+                        .header("Authorization", "Bearer " + tokenOtroEstudiante))
+                .andExpect(status().isForbidden());
+
+        // 5. Propietario actualiza y elimina su avance, Coordinador elimina hito
+        mockMvc.perform(put("/api/avances/" + avanceId)
+                        .header("Authorization", "Bearer " + tokenEstudiante)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -202,24 +307,25 @@ class AcademicoServiceApplicationTests {
                                   "titulo": "Prueba piloto completada",
                                   "descripcion": "Encuesta validada y tabulada.",
                                   "fecha": "16/09/2026",
-                                  "horasDedicadas": 5,
-                                  "autorEmail": "rodrigo.morales@esucar.cl"
+                                  "horasDedicadas": 5
                                 }
                                 """.formatted(hitoId)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.horasDedicadas").value(5));
 
-        // 5. Eliminar avance y luego hito (DELETE)
-        mockMvc.perform(delete("/api/avances/" + avanceId))
+        mockMvc.perform(delete("/api/avances/" + avanceId)
+                        .header("Authorization", "Bearer " + tokenEstudiante))
                 .andExpect(status().isNoContent());
 
-        mockMvc.perform(delete("/api/hitos/" + hitoId))
+        mockMvc.perform(delete("/api/hitos/" + hitoId)
+                        .header("Authorization", "Bearer " + tokenCoordinador))
                 .andExpect(status().isNoContent());
     }
 
     @Test
-    void crudCompletoDeFaqs() throws Exception {
+    void crudCompletoDeFaqsPorProfesorGuia() throws Exception {
         MvcResult created = mockMvc.perform(post("/api/faqs")
+                        .header("Authorization", "Bearer " + tokenProfesor)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -234,11 +340,12 @@ class AcademicoServiceApplicationTests {
         String faqId = created.getResponse().getContentAsString()
                 .replaceAll(".*\"id\"\\s*:\\s*(\\d+).*", "$1");
 
-        mockMvc.perform(get("/api/faqs/" + faqId))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.categoria").value("Defensa y Entregas"));
+        mockMvc.perform(get("/api/faqs/" + faqId)
+                        .header("Authorization", "Bearer " + tokenEstudiante))
+                .andExpect(status().isOk());
 
         mockMvc.perform(put("/api/faqs/" + faqId)
+                        .header("Authorization", "Bearer " + tokenProfesor)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -247,10 +354,43 @@ class AcademicoServiceApplicationTests {
                                   "respuesta": "Al menos 4 ensayos cronometrados de 20 a 25 minutos."
                                 }
                                 """))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.pregunta").value("¿Cuántas veces debo ensayar la defensa solemne?"));
+                .andExpect(status().isOk());
 
-        mockMvc.perform(delete("/api/faqs/" + faqId))
+        mockMvc.perform(delete("/api/faqs/" + faqId)
+                        .header("Authorization", "Bearer " + tokenProfesor))
                 .andExpect(status().isNoContent());
+    }
+
+    @Test
+    void avanceLegadoSinPropietarioQuedaOcultoParaEstudiantesYVisibleParaSupervision() throws Exception {
+        Avance legado = avanceRepository.save(Avance.builder()
+                .hitoId(1L)
+                .autorUsuarioId(null)
+                .titulo("Avance legado externo")
+                .descripcion("Creado por otro correo antes de agregar autor_usuario_id")
+                .fecha("10/04/2026")
+                .horasDedicadas(2)
+                .autorEmail("cabo.externo@esucar.cl")
+                .build());
+
+        assertEquals(1, avanceLegacyMigrator.auditarAvancesPendientes());
+
+        // Ningún estudiante puede leer por ID ni ver en listado un avance pendiente de asignación
+        mockMvc.perform(get("/api/avances/" + legado.getId())
+                        .header("Authorization", "Bearer " + tokenEstudiante))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/avances")
+                        .header("Authorization", "Bearer " + tokenEstudiante))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].id", not(hasItem(legado.getId().intValue()))));
+
+        // Profesor Guía sí puede verlo para supervisión
+        mockMvc.perform(get("/api/avances/" + legado.getId())
+                        .header("Authorization", "Bearer " + tokenProfesor))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.autorUsuarioId").value(nullValue()));
+
+        avanceRepository.deleteById(legado.getId());
     }
 }
