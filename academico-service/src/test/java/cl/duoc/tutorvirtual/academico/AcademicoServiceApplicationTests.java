@@ -1,5 +1,8 @@
 package cl.duoc.tutorvirtual.academico;
 
+import cl.duoc.tutorvirtual.academico.config.AvanceLegacyMigrator;
+import cl.duoc.tutorvirtual.academico.model.Avance;
+import cl.duoc.tutorvirtual.academico.repository.AvanceRepository;
 import cl.duoc.tutorvirtual.academico.security.JwtAuthFilter;
 import cl.duoc.tutorvirtual.academico.security.JwtUtil;
 import org.junit.jupiter.api.BeforeEach;
@@ -13,6 +16,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
 import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -28,6 +32,12 @@ class AcademicoServiceApplicationTests {
 
     @Autowired
     private JwtUtil jwtUtil;
+
+    @Autowired
+    private AvanceRepository avanceRepository;
+
+    @Autowired
+    private AvanceLegacyMigrator avanceLegacyMigrator;
 
     private MockMvc mockMvc;
     private String tokenEstudiante;
@@ -349,5 +359,24 @@ class AcademicoServiceApplicationTests {
         mockMvc.perform(delete("/api/faqs/" + faqId)
                         .header("Authorization", "Bearer " + tokenProfesor))
                 .andExpect(status().isNoContent());
+    }
+
+    @Test
+    void migradorAsignaAutorUsuarioIdAAvancesLegados() {
+        Avance legado = avanceRepository.save(Avance.builder()
+                .hitoId(1L)
+                .autorUsuarioId(null)
+                .titulo("Avance legado H2")
+                .descripcion("Creado antes de agregar autor_usuario_id")
+                .fecha("10/04/2026")
+                .horasDedicadas(2)
+                .autorEmail("rodrigo.morales@esucar.cl")
+                .build());
+
+        int migrados = avanceLegacyMigrator.migrarAvancesSinPropietario();
+        assertEquals(1, migrados);
+        assertEquals(1L, avanceRepository.findById(legado.getId()).orElseThrow().getAutorUsuarioId());
+
+        avanceRepository.deleteById(legado.getId());
     }
 }

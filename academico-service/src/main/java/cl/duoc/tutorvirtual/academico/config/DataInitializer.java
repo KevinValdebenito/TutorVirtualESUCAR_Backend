@@ -9,6 +9,7 @@ import cl.duoc.tutorvirtual.academico.repository.HitoRepository;
 import cl.duoc.tutorvirtual.academico.repository.PreguntaFrecuenteRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.CommandLineRunner;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -17,6 +18,7 @@ import java.util.List;
  * Carga inicial de Hitos (Calendario Académico ESUCAR 2026), Avances y FAQs por capítulo.
  */
 @Component
+@Order(2)
 @RequiredArgsConstructor
 public class DataInitializer implements CommandLineRunner {
 

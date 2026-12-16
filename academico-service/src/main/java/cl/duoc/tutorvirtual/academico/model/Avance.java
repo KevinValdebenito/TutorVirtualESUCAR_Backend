@@ -19,7 +19,7 @@ public class Avance {
     @Column(name = "hito_id", nullable = false)
     private Long hitoId;
 
-    @Column(name = "autor_usuario_id", nullable = false)
+    @Column(name = "autor_usuario_id")
     private Long autorUsuarioId;
 
     @Column(nullable = false, length = 160)
