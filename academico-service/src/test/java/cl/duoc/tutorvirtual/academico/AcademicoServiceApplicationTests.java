@@ -223,7 +223,7 @@ class AcademicoServiceApplicationTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.estado").value("APROBADO"));
 
-        // 3. Estudiante registra avance: autorEmail proviene del JWT autenticado
+        // 3. Estudiante registra avance: autorUsuarioId y autorEmail provienen del JWT autenticado
         MvcResult avanceRes = mockMvc.perform(post("/api/avances")
                         .header("Authorization", "Bearer " + tokenEstudiante)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -236,11 +236,19 @@ class AcademicoServiceApplicationTests {
                                 }
                                 """.formatted(hitoId)))
                 .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.autorUsuarioId").value(1))
                 .andExpect(jsonPath("$.autorEmail").value("rodrigo.morales@esucar.cl"))
                 .andReturn();
 
         String avanceId = avanceRes.getResponse().getContentAsString()
                 .replaceAll(".*\"id\"\\s*:\\s*(\\d+).*", "$1");
+
+        // Incluso si el mismo usuario (uid=1) cambia su correo electrónico, conserva propiedad sobre su avance
+        String tokenEstudianteNuevoCorreo = jwtUtil.generarTokenParaPruebas(1L, "rodrigo.nuevo@esucar.cl", "ESTUDIANTE", 3600);
+        mockMvc.perform(get("/api/avances/" + avanceId)
+                        .header("Authorization", "Bearer " + tokenEstudianteNuevoCorreo))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.autorUsuarioId").value(1));
 
         // 4. Otro estudiante NO puede leer, modificar ni eliminar el avance ajeno -> 403; listado solo muestra los propios
         mockMvc.perform(get("/api/avances/" + avanceId)

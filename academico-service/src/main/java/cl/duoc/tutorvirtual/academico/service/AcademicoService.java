@@ -118,8 +118,8 @@ public class AcademicoService {
         boolean esEstudiante = "ESTUDIANTE".equals(solicitante.rol());
         if (esEstudiante) {
             return (hitoId == null)
-                    ? avanceRepository.findByAutorEmailIgnoreCaseOrderByIdDesc(solicitante.email())
-                    : avanceRepository.findByHitoIdAndAutorEmailIgnoreCaseOrderByIdDesc(hitoId, solicitante.email());
+                    ? avanceRepository.findByAutorUsuarioIdOrderByIdDesc(solicitante.userId())
+                    : avanceRepository.findByHitoIdAndAutorUsuarioIdOrderByIdDesc(hitoId, solicitante.userId());
         }
         return (hitoId == null)
                 ? avanceRepository.findAllByOrderByIdDesc()
@@ -131,8 +131,7 @@ public class AcademicoService {
         Avance avance = avanceRepository.findById(id)
                 .orElseThrow(() -> new RecursoNoEncontradoException("Avance con ID " + id + " no encontrado."));
         if ("ESTUDIANTE".equals(solicitante.rol())
-                && (avance.getAutorEmail() == null
-                || !avance.getAutorEmail().equalsIgnoreCase(solicitante.email()))) {
+                && !solicitante.userId().equals(avance.getAutorUsuarioId())) {
             throw new AccesoDenegadoException("Solo puedes consultar tus propios avances.");
         }
         return avance;
@@ -150,6 +149,7 @@ public class AcademicoService {
 
         Avance avance = Avance.builder()
                 .hitoId(request.hitoId())
+                .autorUsuarioId(autor.userId())
                 .titulo(request.titulo().trim())
                 .descripcion(request.descripcion().trim())
                 .fecha(fecha)
@@ -194,8 +194,7 @@ public class AcademicoService {
 
     private void verificarPropietarioOAdmin(Avance avance, JwtUtil.JwtClaims autor) {
         boolean esAdmin = "ADMINISTRADOR".equals(autor.rol());
-        boolean esPropietario = avance.getAutorEmail() != null
-                && avance.getAutorEmail().equalsIgnoreCase(autor.email());
+        boolean esPropietario = autor.userId().equals(avance.getAutorUsuarioId());
         if (!esAdmin && !esPropietario) {
             throw new AccesoDenegadoException("Solo puedes modificar o eliminar tus propios avances.");
         }
