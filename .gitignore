@@ -1,0 +1,25 @@
+# Compilación Maven
+**/target/
+!.mvn/wrapper/maven-wrapper.jar
+
+# Base de datos local H2 (se regenera automáticamente con DataInitializer)
+**/data/
+*.mv.db
+*.trace.db
+*.lock.db
+
+# IDEs (IntelliJ IDEA, Eclipse, VS Code)
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.classpath
+.project
+.factorypath
+
+# Sistema operativo y logs
+.DS_Store
+Thumbs.db
+*.log
