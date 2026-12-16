@@ -69,16 +69,15 @@ class LegacyH2MigrationTests {
 
         // 2. Arrancar la aplicación real contra esa base H2 persistente antigua con ddl-auto=update
         try (ConfigurableApplicationContext ctx = new SpringApplicationBuilder(AcademicoServiceApplication.class)
-                .properties(
-                        "server.port=0",
-                        "spring.datasource.url=" + jdbcUrl,
-                        "spring.datasource.username=sa",
-                        "spring.datasource.password=",
-                        "spring.jpa.hibernate.ddl-auto=update",
-                        "spring.h2.console.enabled=false",
-                        "app.jwt.secret=TutorVirtualESUCAR-2026-ClaveSecretaJWT-Min32Bytes!"
-                )
-                .run()) {
+                .run(
+                        "--server.port=0",
+                        "--spring.datasource.url=" + jdbcUrl,
+                        "--spring.datasource.username=sa",
+                        "--spring.datasource.password=",
+                        "--spring.jpa.hibernate.ddl-auto=update",
+                        "--spring.h2.console.enabled=false",
+                        "--app.jwt.secret=TutorVirtualESUCAR-2026-ClaveSecretaJWT-Min32Bytes!"
+                )) {
 
             AvanceRepository repo = ctx.getBean(AvanceRepository.class);
             List<Avance> pendientes = repo.findByAutorUsuarioIdIsNull();
